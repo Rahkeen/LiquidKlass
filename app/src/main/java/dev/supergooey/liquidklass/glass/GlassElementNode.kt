@@ -19,10 +19,12 @@ internal data class GlassElement(
     val tint: Color,
     val group: GlassGroup?,
     val scale: Float,
+    val appearance: GlassAppearance?,
 ) : ModifierNodeElement<GlassElementNode>() {
-    override fun create() = GlassElementNode(scope, cornerRadius, tint, group, scale)
+    override fun create() = GlassElementNode(scope, cornerRadius, tint, group, scale, appearance)
 
-    override fun update(node: GlassElementNode) = node.update(scope, cornerRadius, tint, group, scale)
+    override fun update(node: GlassElementNode) =
+        node.update(scope, cornerRadius, tint, group, scale, appearance)
 }
 
 /**
@@ -38,6 +40,7 @@ internal class GlassElementNode(
     tint: Color,
     group: GlassGroup?,
     scale: Float,
+    appearance: GlassAppearance?,
 ) : Modifier.Node(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
@@ -52,6 +55,8 @@ internal class GlassElementNode(
     var group: GlassGroup? = group
         private set
     var scale: Float = scale
+        private set
+    var appearance: GlassAppearance? = appearance
         private set
 
     var coordinates: LayoutCoordinates? = null
@@ -70,7 +75,14 @@ internal class GlassElementNode(
         contentLayer = null
     }
 
-    fun update(scope: GlassScopeImpl, cornerRadius: Dp, tint: Color, group: GlassGroup?, scale: Float) {
+    fun update(
+        scope: GlassScopeImpl,
+        cornerRadius: Dp,
+        tint: Color,
+        group: GlassGroup?,
+        scale: Float,
+        appearance: GlassAppearance?,
+    ) {
         if (scope !== this.scope) {
             this.scope.unregister(this)
             this.scope = scope
@@ -80,6 +92,7 @@ internal class GlassElementNode(
         this.tint = tint
         this.group = group
         this.scale = scale
+        this.appearance = appearance
         // Appearance-only changes (e.g. an animated scale) don't move the
         // node, so onGloballyPositioned won't redraw the overlay for them.
         scope.invalidate()

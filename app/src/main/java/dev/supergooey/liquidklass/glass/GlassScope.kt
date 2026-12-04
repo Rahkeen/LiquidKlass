@@ -42,12 +42,16 @@ sealed interface GlassScope {
      * on its own and never merges.
      * @param scale scales the glass shape about its center, independent of
      * layout, e.g. to shrink the glass away while the node keeps its size.
+     * @param appearance overrides the [GlassScope]'s appearance for this
+     * glass, e.g. a component's own tuned look. A group renders with its first
+     * member's appearance, so give every member the same one.
      */
     fun Modifier.glass(
         cornerRadius: Dp,
         tint: Color = Color.Transparent,
         group: GlassGroup? = null,
         scale: Float = 1f,
+        appearance: GlassAppearance? = null,
     ): Modifier
 }
 
@@ -67,6 +71,8 @@ class GlassGroup(mergeRadius: Dp = 24.dp) {
 /**
  * Hosts glass: draws [content] as the backdrop, then every glass element
  * declared inside it (via [GlassScope.glass]) on top, refracting that backdrop.
+ *
+ * @param appearance the look of any glass that doesn't set its own.
  */
 @Composable
 fun GlassScope(
@@ -107,5 +113,6 @@ internal class GlassScopeImpl : GlassScope {
         tint: Color,
         group: GlassGroup?,
         scale: Float,
-    ): Modifier = this then GlassElement(this@GlassScopeImpl, cornerRadius, tint, group, scale)
+        appearance: GlassAppearance?,
+    ): Modifier = this then GlassElement(this@GlassScopeImpl, cornerRadius, tint, group, scale, appearance)
 }

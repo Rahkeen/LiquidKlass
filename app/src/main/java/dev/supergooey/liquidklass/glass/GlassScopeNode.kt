@@ -103,7 +103,10 @@ internal class GlassScopeNode(
 
         for (batch in batches) {
             val renderer = renderers.getOrPut(batch.key) { GlassBatchRenderer(backdrop.createSurface()) }
-            with(renderer) { draw(batch, appearance, scopeBounds) }
+            // A group's members share one shader, so its first member's
+            // appearance stands for the whole batch.
+            val batchAppearance = batch.members.first().node.appearance ?: appearance
+            with(renderer) { draw(batch, batchAppearance, scopeBounds) }
             for (member in batch.members) {
                 val content = member.node.contentLayer ?: continue
                 translate(member.topLeft.x, member.topLeft.y) { drawLayer(content) }

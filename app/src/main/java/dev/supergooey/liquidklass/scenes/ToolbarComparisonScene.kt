@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material3.FloatingToolbarDefaults
@@ -24,7 +26,9 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
 import dev.supergooey.liquidklass.R
+import dev.supergooey.liquidklass.components.GlassControlPanel
 import dev.supergooey.liquidklass.components.GlassHorizontalFloatingToolbar
+import dev.supergooey.liquidklass.glass.GlassAppearance
 import dev.supergooey.liquidklass.glass.GlassScope
 import dev.supergooey.liquidklass.ui.theme.LiquidKlassTheme
 
@@ -45,13 +49,14 @@ fun ToolbarComparisonScene() {
             visibilityThreshold = 0.0001f,
         )
     )
+    var appearance by remember { mutableStateOf(GlassAppearance()) }
     var m3Expanded by remember { mutableStateOf(true) }
     // Vibrant colors put the toolbar pill on primaryContainer and the FAB on
     // tertiaryContainer. Shared by both toolbars so they stay matched in
     // light and dark theme.
     val vibrantColors = FloatingToolbarDefaults.vibrantFloatingToolbarColors()
 
-    GlassScope(modifier = Modifier.fillMaxSize()) {
+    GlassScope(modifier = Modifier.fillMaxSize(), appearance = appearance) {
         Box(modifier = Modifier.fillMaxSize()) {
             ImageGrid()
 
@@ -94,6 +99,15 @@ fun ToolbarComparisonScene() {
                     colors = vibrantColors,
                 )
             }
+
+            GlassControlPanel(
+                appearance = appearance,
+                onAppearanceChange = { appearance = it },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .padding(16.dp),
+            )
         }
     }
 }
