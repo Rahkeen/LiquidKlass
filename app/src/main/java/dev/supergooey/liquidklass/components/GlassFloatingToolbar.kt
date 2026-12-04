@@ -13,6 +13,8 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -21,10 +23,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import dev.supergooey.liquidklass.R
-import dev.supergooey.liquidklass.glass.GlassState
-import dev.supergooey.liquidklass.glass.glassShape
+import dev.supergooey.liquidklass.glass.GlassGroup
+import dev.supergooey.liquidklass.glass.GlassScope
 import kotlin.math.roundToInt
 
 // Mirror M3's FloatingToolbar metrics so the glass toolbar lines up 1:1 with
@@ -40,23 +41,25 @@ private val FabCornerRadius = 16.dp
 // How strongly the container colors tint the glass (0 = clear glass).
 private const val GlassTintAlpha = 0.75f
 
+// The pill+fab group's merge radius at rest, and how much it swells mid-flight.
+private val RestingMergeRadius = 22.dp
+private val BlobMergeBoost = 8.dp
+
 /**
  * Glass remake of M3 Expressive's HorizontalFloatingToolbar with a trailing
- * FAB. The pill and FAB are two shapes in [glass], so they blob together as
- * the FAB retracts into the pill.
+ * FAB. The pill and FAB are one [GlassGroup], so they blob together as the FAB
+ * retracts into the pill.
  *
  * @param progress 0 = FAB fully out beside the pill, 1 = FAB fully tucked
- * into the pill. Drive it with a spring and pair it with an animated
- * mergeRadius on the [dev.supergooey.liquidklass.glass.GlassPanel] for the
- * blob effect.
+ * into the pill. Drive it with a spring; the group's merge radius swells
+ * mid-flight from it for the blob effect.
  * @param onToggleFab invoked by the first (Home) button.
  * @param colors same as M3's toolbar: container colors become the glass
  * tints (at [GlassTintAlpha]), content colors the icons on top. Both come
  * from the color scheme, so they follow light/dark theme.
  */
 @Composable
-fun GlassHorizontalFloatingToolbar(
-    glass: GlassState,
+fun GlassScope.GlassHorizontalFloatingToolbar(
     progress: Float,
     onToggleFab: () -> Unit,
     modifier: Modifier = Modifier,
@@ -67,6 +70,12 @@ fun GlassHorizontalFloatingToolbar(
     // to blob the two shapes together before the fab shape shrinks away.
     val shrinkDelay = 0.35f
     val shrinkProgress = ((progress - shrinkDelay) / (1f - shrinkDelay)).coerceIn(0f, 1f)
+
+    // The pill and fab blob together via mergeRadius while they're approaching
+    // each other, settling back to a tighter radius once fully joined or apart.
+    val group = remember { GlassGroup(mergeRadius = RestingMergeRadius) }
+    val blobBoost = (4f * progress * (1f - progress)).coerceIn(0f, 1f)
+    SideEffect { group.mergeRadius = RestingMergeRadius + BlobMergeBoost * blobBoost }
 
     Row(
         modifier = modifier.height(ToolbarWithFabSize),
@@ -79,14 +88,15 @@ fun GlassHorizontalFloatingToolbar(
         Row(
             modifier = Modifier
                 .height(FloatingToolbarDefaults.ContainerSize)
-                .clip(CircleShape)
-                .glassShape(
-                    state = glass,
+                .glass(
                     cornerRadius = 999.dp,
                     tint = colors.toolbarContainerColor.copy(alpha = GlassTintAlpha),
+                    group = group,
                 )
-                .padding(horizontal = 8.dp)
-                .zIndex(1f),
+                // After .glass so it's recorded with the content the glass
+                // overlay draws (clipping the ripples), not applied in place.
+                .clip(CircleShape)
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             // Nothing above provides a content color (there's no Surface; the
@@ -142,10 +152,10 @@ fun GlassHorizontalFloatingToolbar(
                 }
                 // Shrinks the glass shape with `shrinkProgress`, delayed
                 // relative to the slide, while the fab itself just fades.
-                .glassShape(
-                    state = glass,
+                .glass(
                     cornerRadius = FabCornerRadius,
                     tint = colors.fabContainerColor.copy(alpha = GlassTintAlpha),
+                    group = group,
                     scale = 1f - shrinkProgress,
                 )
                 .graphicsLayer {

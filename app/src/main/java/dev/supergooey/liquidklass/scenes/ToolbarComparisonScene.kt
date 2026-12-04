@@ -23,12 +23,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.tooling.preview.Preview
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.zIndex
 import dev.supergooey.liquidklass.R
 import dev.supergooey.liquidklass.components.GlassHorizontalFloatingToolbar
-import dev.supergooey.liquidklass.glass.GlassPanel
-import dev.supergooey.liquidklass.glass.glassBackground
-import dev.supergooey.liquidklass.glass.rememberGlassState
+import dev.supergooey.liquidklass.glass.GlassScope
 import dev.supergooey.liquidklass.ui.theme.LiquidKlassTheme
 
 /**
@@ -39,8 +36,6 @@ import dev.supergooey.liquidklass.ui.theme.LiquidKlassTheme
  */
 @Composable
 fun ToolbarComparisonScene() {
-    val glass = rememberGlassState()
-
     var showFab by remember { mutableStateOf(false) }
     val progress by animateFloatAsState(
         targetValue = if (showFab) 0f else 1f,
@@ -50,67 +45,55 @@ fun ToolbarComparisonScene() {
             visibilityThreshold = 0.0001f,
         )
     )
-    // The pill and fab blob together via mergeRadius while they're
-    // approaching each other, settling back to a tighter radius once fully
-    // joined or fully apart.
-    val blobBoost = (4f * progress * (1f - progress)).coerceIn(0f, 1f)
-    val mergeRadius = 22.dp + 8.dp * blobBoost
-
     var m3Expanded by remember { mutableStateOf(true) }
     // Vibrant colors put the toolbar pill on primaryContainer and the FAB on
     // tertiaryContainer. Shared by both toolbars so they stay matched in
     // light and dark theme.
     val vibrantColors = FloatingToolbarDefaults.vibrantFloatingToolbarColors()
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        ImageGrid(modifier = Modifier.glassBackground(glass))
+    GlassScope(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            ImageGrid()
 
-        GlassPanel(
-            state = glass,
-            mergeRadius = mergeRadius,
-        )
-
-        // Both toolbars anchored as one stack in the middle of the screen.
-        Column(
-            modifier = Modifier
-                .align(Alignment.Center)
-                .zIndex(1f),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            // M3's own floating toolbar.
-            HorizontalFloatingToolbar(
-                expanded = m3Expanded,
-                floatingActionButton = {
-                    FloatingToolbarDefaults.VibrantFloatingActionButton(
-                        onClick = { m3Expanded = !m3Expanded },
-                    ) {
-                        Icon(Icons.Filled.Add, contentDescription = "Add")
-                    }
-                },
-                colors = vibrantColors,
+            // Both toolbars anchored as one stack in the middle of the screen.
+            Column(
+                modifier = Modifier.align(Alignment.Center),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                IconButton(onClick = {}) {
-                    Icon(painter = painterResource(R.drawable.ic_home), contentDescription = "Home")
+                // M3's own floating toolbar.
+                HorizontalFloatingToolbar(
+                    expanded = m3Expanded,
+                    floatingActionButton = {
+                        FloatingToolbarDefaults.VibrantFloatingActionButton(
+                            onClick = { m3Expanded = !m3Expanded },
+                        ) {
+                            Icon(Icons.Filled.Add, contentDescription = "Add")
+                        }
+                    },
+                    colors = vibrantColors,
+                ) {
+                    IconButton(onClick = {}) {
+                        Icon(painter = painterResource(R.drawable.ic_home), contentDescription = "Home")
+                    }
+                    IconButton(onClick = {}) {
+                        Icon(painter = painterResource(R.drawable.ic_person), contentDescription = "Profile")
+                    }
+                    IconButton(onClick = {}) {
+                        Icon(painter = painterResource(R.drawable.ic_search), contentDescription = "Search")
+                    }
+                    IconButton(onClick = {}) {
+                        Icon(painter = painterResource(R.drawable.ic_chat), contentDescription = "Chat")
+                    }
                 }
-                IconButton(onClick = {}) {
-                    Icon(painter = painterResource(R.drawable.ic_person), contentDescription = "Profile")
-                }
-                IconButton(onClick = {}) {
-                    Icon(painter = painterResource(R.drawable.ic_search), contentDescription = "Search")
-                }
-                IconButton(onClick = {}) {
-                    Icon(painter = painterResource(R.drawable.ic_chat), contentDescription = "Chat")
-                }
-            }
 
-            // Glass remake.
-            GlassHorizontalFloatingToolbar(
-                glass = glass,
-                progress = progress,
-                onToggleFab = { showFab = !showFab },
-                colors = vibrantColors,
-            )
+                // Glass remake.
+                GlassHorizontalFloatingToolbar(
+                    progress = progress,
+                    onToggleFab = { showFab = !showFab },
+                    colors = vibrantColors,
+                )
+            }
         }
     }
 }

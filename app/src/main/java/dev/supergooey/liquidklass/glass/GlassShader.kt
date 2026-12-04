@@ -4,17 +4,23 @@ import android.graphics.RenderEffect
 import android.graphics.RuntimeShader
 import android.graphics.Shader
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import org.intellij.lang.annotations.Language
 
 /**
- * Upper bound on simultaneously rendered glass shapes per [GlassState]. The
- * shader's uniform arrays are fixed-size; shapes registered beyond this are
- * ignored.
+ * Upper bound on shapes merged into one surface (one [GlassGroup]). The
+ * shader's uniform arrays are fixed-size; members beyond this draw on their
+ * own.
  */
 const val MAX_GLASS_SHAPES = 4
+
+// Pre-refraction blur of the backdrop.
+internal val GlassBlurRadius = 2.dp
+
+// Chromatic aberration offset, in px at full refraction.
+private const val GlassAberration = 32f
 
 /**
  * Renders every registered glass shape in one pass: the shapes are merged into
@@ -173,7 +179,7 @@ internal fun RuntimeShader.setGlassAppearanceUniforms(
     setFloatUniform("extrusion", appearance.extrusion.toPx())
     setFloatUniform("bevelWidth", appearance.bevelWidth.toPx())
     setFloatUniform("strength", appearance.strength)
-    setFloatUniform("aberration", 32f)
+    setFloatUniform("aberration", GlassAberration)
     setFloatUniform("lightAngle", Math.toRadians(45.0).toFloat())
     setFloatUniform("fresnelPower", 1f)
     setFloatUniform("rimSharpness", 4f)
@@ -183,17 +189,17 @@ internal fun RuntimeShader.setGlassAppearanceUniforms(
 }
 
 // Flattens up to MAX_GLASS_SHAPES shapes into the shader's fixed-size
-// geometry uniforms. `panelOrigin` re-bases each shape's root-space center
-// into the GlassPanel's own local draw space.
-internal fun RuntimeShader.setGlassGeometryUniforms(shapes: List<GlassBounds>, panelOrigin: Offset) {
+// geometry uniforms. `origin` re-bases each shape's scope-space center into
+// the local space of the surface the shader is evaluated over.
+internal fun RuntimeShader.setGlassGeometryUniforms(shapes: List<GlassBounds>, origin: Offset) {
     val active = shapes.take(MAX_GLASS_SHAPES)
     val centers = FloatArray(MAX_GLASS_SHAPES * 2)
     val halfSizes = FloatArray(MAX_GLASS_SHAPES * 2)
     val radii = FloatArray(MAX_GLASS_SHAPES)
     val tints = FloatArray(MAX_GLASS_SHAPES * 4)
     active.forEachIndexed { i, b ->
-        centers[i * 2] = b.center.x - panelOrigin.x
-        centers[i * 2 + 1] = b.center.y - panelOrigin.y
+        centers[i * 2] = b.center.x - origin.x
+        centers[i * 2 + 1] = b.center.y - origin.y
         halfSizes[i * 2] = b.halfSize.width
         halfSizes[i * 2 + 1] = b.halfSize.height
         radii[i] = b.cornerRadius
@@ -209,8 +215,20 @@ internal fun RuntimeShader.setGlassGeometryUniforms(shapes: List<GlassBounds>, p
     setFloatUniform("tints", tints)
 }
 
-internal fun glassRenderEffect(shader: RuntimeShader, blurRadiusPx: Float) =
+// How far past its shapes a glass surface can draw (the merge fillet) or
+// sample (refraction, aberration, blur), in px. A surface's backdrop must
+// cover its shapes grown by this much to never sample past its own edge.
+internal fun glassSampleReach(
+    density: Density,
+    appearance: GlassAppearance,
+    mergeRadius: Dp,
+    blurRadiusPx: Float,
+): Float = with(density) { mergeRadius.toPx() } + appearance.strength + GlassAberration + blurRadiusPx
+
+// Blurs the backdrop, then refracts it through the glass shader. A platform
+// RenderEffect (not Compose's) so a native backdrop can take it as-is.
+internal fun glassRenderEffect(shader: RuntimeShader, blurRadiusPx: Float): RenderEffect =
     RenderEffect.createChainEffect(
         RenderEffect.createRuntimeShaderEffect(shader, "background"),
         RenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
-    ).asComposeRenderEffect()
+    )
