@@ -1,302 +1,259 @@
-# Android Backdrop Blur — How Haze Does It
+# Android Backdrop Blur & Glass — How Haze 2.x Does It
 
-A deep-dive into how the [Haze](https://github.com/chrisbanes/haze) library implements backdrop blur on Android, distilled for anyone who wants to build their own implementation using the same techniques.
+A deep-dive into how [Haze](https://github.com/chrisbanes/haze) implements backdrop blur and glass on Android, distilled for building our own. Android only; Skiko/iOS/Web paths are ignored.
+
+> Written against Haze `main` at `6c4c137` (2026-12-03, `2.3.0-SNAPSHOT`). Haze 2 was an intentional source break from 1.x (ADR-0001): `hazeChild`, the lambda `hazeEffect(state) { blurEffect { … } }` DSL, `VisualEffect`, `HazeTint`, `HazeStyle` and the public position strategy are all gone. If something below contradicts an older note, this one wins.
 
 ---
 
 ## Architecture Overview
 
-Haze splits the blur problem into two distinct roles:
+Haze 2 separates **what an effect consumes** (its *input*), **how it looks** (its *Style*), and **who renders it** (a per-modifier *renderer*).
 
-| Role | Modifier | Node |
-|------|----------|------|
-| **Source** — the content *behind* the blur | `Modifier.haze(state)` | `HazeSourceNode` |
-| **Effect** — the frosted glass overlay | `Modifier.hazeEffect(state)` | `HazeEffectNode` |
-
-`HazeState` is the shared glue. It holds a list of `HazeArea` objects — one per source — each carrying a `GraphicsLayer` that has recorded the background content.
-
-```
-┌─────────────────────────────────────────────────────┐
-│  HazeState (shared)                                 │
-│    └─ areas: List<HazeArea>                         │
-│         └─ contentLayer: GraphicsLayer?             │
-└──────────────┬──────────────────────────────────────┘
-               │
-   ┌───────────┴────────────┐
-   │                        │
-HazeSourceNode         HazeEffectNode
-(records content)      (draws blurred result)
-```
-
----
-
-## Step 1 — Capturing the Background (HazeSourceNode)
-
-`HazeSourceNode` wraps its content in a `GraphicsLayer`. Every time the content changes, the layer is re-recorded. The layer is attached to a `HazeArea` and registered with `HazeState`.
-
-**Key APIs:**
-- `GraphicsLayer` — Compose's off-screen rendering container (analogous to `View.setLayerType(LAYER_TYPE_HARDWARE)`)
-- `recordingComposable { ... }` / `graphicsLayer.record { ... }` — captures drawing commands without rendering to screen yet
-
-**Android-specific lifecycle concern** (`HazeSourceNode.android.kt`):
-After an Activity goes through `stop → start`, the graphics layer can lose its repaint tracking. Haze fixes this by listening to `Lifecycle.State.CREATED` and releasing/re-recording the layer.
-
----
-
-## Step 2 — Applying the Blur (HazeEffectNode)
-
-`HazeEffectNode` is a `DrawModifierNode`. During its draw pass it:
-
-1. Calls `drawContent()` to draw what's beneath it normally.
-2. Looks up the `HazeArea` layers from `HazeState`.
-3. Composites those layers into a single scaled-down `GraphicsLayer` (the *content layer*).
-4. Passes that layer to the active `VisualEffect` (blur) delegate.
-5. Draws the blurred result on top.
-
----
-
-## Step 3 — Choosing a Blur Strategy
-
-Android has three possible blur paths, selected at runtime in `BlurVisualEffect.android.kt`:
+| Piece | API | Role |
+|------|-----|------|
+| Shared glue | `HazeState` / `rememberHazeState()` | Registry of captured sources (`HazeArea`s) |
+| Source | `Modifier.hazeSource(state, zIndex, key)` | Records its content into a `GraphicsLayer` |
+| Blur | `Modifier.hazeBlur(input, style, performanceMode, expandLayerBounds)` | Built-in blur (`haze-blur`) |
+| Glass | `Modifier.hazeGlass(input, style, …, groupKey)` | Built-in liquid glass (`haze-glass`) |
+| Merging | `Modifier.hazeGlassContainer(mergeDistance, …)` | Blobs nearby glass members together |
+| Custom | `Modifier.hazeEffect(factory, input, style, …)` | Your own `HazeEffectFactory` / `HazeEffectRenderer` |
 
 ```
-API 31+ AND hardware canvas?
-    └─ YES → RenderEffectBlurVisualEffectDelegate   ← preferred
-    └─ NO  → blurEnabled?
-                └─ YES → RenderScriptBlurVisualEffectDelegate  ← legacy fallback
-                └─ NO  → ScrimBlurVisualEffectDelegate         ← color-only fallback
+                 HazeState (shared)
+                   └─ areas: List<HazeArea>   (one per hazeSource: layer, zIndex, key, position)
+                        ▲                      ▲
+        hazeSource(z=0) │      hazeSource(z=1)│
+                        │                      │
+              hazeBlur / hazeGlass (input = HazeInput.Sources(state) or Backdrop(state))
+                 └─ selects areas → sorts by zIndex → draws each layer at its offset → effect
 ```
 
-### Path A — RenderEffect (API 31+) ✅ Recommended
+Modules: `haze` (core, sources, custom-effect API), `haze-blur`, `haze-blur-materials`, `haze-glass`, plus `*-material3` style factories. `haze-utils` comes transitively.
 
-Uses `android.graphics.RenderEffect`, applied to a `GraphicsLayer` via `graphicsLayer.renderEffect = ...`.
-
-**Blur creation chain:**
+### Style / factory / renderer
 
 ```kotlin
-// 1. Base Gaussian blur
-var effect: RenderEffect = RenderEffect.createBlurEffect(radiusX, radiusY, tileMode)
+interface HazeEffectFactory<Style> { fun createRenderer(): HazeEffectRenderer<Style> }
 
-// 2. Noise texture overlay (optional)
-effect = effect.blend(noiseEffect, blendMode = BlendMode.SOFTLIGHT)
-
-// 3. Tint / color filter layers
-effect = effect.withColorTint(color, blendMode)
-
-// 4. Alpha mask (for gradient or custom shape blur)
-effect = effect.withMask(maskShader, blendMode = BlendMode.DST_IN)
-```
-
-The final `RenderEffect` is set on the graphics layer. The GPU handles everything else.
-
-**Caching:** `RenderEffect` objects are expensive to create. Haze uses an `LruCache<RenderEffectParams, RenderEffect>` (max size 50) keyed on all relevant parameters.
-
-### Path B — RenderScript (API < 31) ⚠️ Deprecated but functional
-
-Uses `ScriptIntrinsicBlur`, the classic pre-31 blur workaround.
-
-**Constraints:**
-- Max blur radius: **25px**. Larger radii require scaling the input down first.
-- Blur runs on a background thread (async via `Channel<Unit>` + `onBufferAvailableListener`).
-
-**Process:**
-1. Draw the content `GraphicsLayer` to an `ImageReader` `Surface` via `lockHardwareCanvas()`.
-2. Feed the resulting bitmap into `ScriptIntrinsicBlur`.
-3. Read back the blurred bitmap and paint it into the destination layer.
-
-```kotlin
-val script = ScriptIntrinsicBlur.create(rs, Element.U8_4(rs))
-script.setRadius(blurRadius.coerceAtMost(25f))
-script.setInput(inputAllocation)
-script.forEach(outputAllocation)
-```
-
-### Path C — Scrim (all platforms) 🟡 Color-only
-
-When blur is disabled or unavailable, a solid or gradient color overlay is drawn instead. No actual blur occurs. Useful as a graceful degradation.
-
----
-
-## Input Scaling Optimization
-
-Before passing content to any blur path, Haze scales it down. Blur is a low-frequency effect — full-resolution input wastes GPU cycles.
-
-| Condition | Scale factor |
-|-----------|-------------|
-| `blurRadius < 7.dp` | 1.0 (no scale — visible at small radii) |
-| Progressive or masked blur | 0.5 |
-| Default | 0.333 (1/3 resolution) |
-
-For RenderScript, if the requested radius exceeds 25px:
-```kotlin
-scaleFactor *= (25f / blurRadiusPx)
-blurRadiusPx = 25f
-```
-
-This keeps the blur within the API limit while preserving the visual appearance.
-
----
-
-## Noise Texture
-
-Haze overlays a noise texture on top of every blur to break up banding and add visual texture (the "frosted" feel). On Android:
-
-- A bitmap `R.drawable.haze_noise` is decoded once and cached globally.
-- It's wrapped in a `BitmapShader` with `REPEAT` tile mode.
-- The shader is applied as a `RenderEffect` layer blended with `SRC_IN` and `SOFTLIGHT`.
-- `noiseFactor` (0–1) controls the alpha/intensity of the noise layer.
-
----
-
-## Progressive (Gradient) Blur
-
-Gradient blur fades the blur in/out across the composable — e.g. sharp at top, fully blurred at bottom.
-
-Three approaches depending on API level:
-
-### API 33+ — Runtime Shaders (SkSL)
-Two-pass Gaussian blur using `RuntimeShader` (exposed in Compose as `ShaderBrush`):
-1. Horizontal blur pass with gradient-weighted radius
-2. Vertical blur pass with gradient-weighted radius
-
-The SkSL shader reads a mask texture to determine blur intensity at each pixel.
-
-```glsl
-// Conceptual GLSL/SkSL for one axis
-uniform shader content;
-uniform shader mask;
-uniform float blurRadius;
-
-half4 main(float2 coord) {
-    float intensity = mask.eval(coord).a;
-    float radius = blurRadius * intensity;
-    // ... sample content in gaussian kernel of `radius`
+interface HazeEffectRenderer<Style> {
+  fun HazeEffectDrawScope.draw(style: Style)          // call drawInput(), then do your thing
+  fun HazeEffectLayoutScope.calculateLayerBounds(style: Style): Rect = modifierBounds
+  fun onTrimMemory(level: TrimMemoryLevel) = Unit
+  fun dispose() = Unit
 }
 ```
 
-### API 31–32 — Multi-Layer Approximation
-Renders the content multiple times (default step height: 64dp per segment), each with an interpolated blur radius. Layers are composited together. Visually convincing but more draw calls.
-
-### Fallback — Alpha Mask
-Converts the `HazeProgressive` gradient into a `Brush` alpha mask and applies it via `BlendMode.DST_IN` after blurring. The blur radius is uniform but the opacity fades — simpler, cheaper.
+- A **Style** is a replayable block of settings (`HazeBlurStyle { blurRadius(20.dp) }`). Snapshot state read inside it is observed, so animating a value redraws without recomposition. Styles you build compare by identity, so `remember`/hoist them.
+- A **factory** is stateless and shareable. A **renderer** owns one modifier's resources. A new Style keeps the renderer; a new factory disposes it.
+- Resolution order for built-ins: `HazeBlurDefaults.style` → `LocalHazeBlurStyle` → explicit Style (last write wins). Glass: defaults → `LocalGlassStyle` → explicit.
+- Renderers never see source geometry, windows or captured layers. Haze does source selection, ordering and cross-window alignment, and hands the renderer one `drawInput()`.
 
 ---
 
-## Color Effects
+## Step 1 — Inputs: Where the Pixels Come From
 
-`HazeColorEffect` lets you tint the blurred output. Three types:
+Every effect declares its input explicitly:
 
-| Type | Description |
-|------|-------------|
-| `TintColor` | Solid color + blend mode |
-| `TintBrush` | Gradient or pattern brush tint |
-| `ColorFilter` | Compose `ColorFilter` (matrix, lighting, etc.) |
+| Input | Consumes | Notes |
+|---|---|---|
+| `HazeInput.Sources(state, selection, retention)` | Content captured by `hazeSource` | Exact source selection; works across windows/dialogs |
+| `HazeInput.Backdrop(state)` | "Whatever is already drawn behind me in this window" | Native on Android 17 QPR (37.2); `Sources` fallback otherwise |
+| `HazeInput.Content` | The modifier's own content | Foreground / own-content blur |
 
-Each is applied as an additional `RenderEffect` layer stacked on top of the blur.
+### Source capture (HazeSourceNode)
+
+- One node per `hazeSource`; implements `LayoutModifierNode`, `DrawModifierNode`, `TraversableNode`, `GlobalPositionAwareModifierNode`.
+- **Captures only on demand.** It observes `state.hasSourceDemand`; with no consuming effect it draws straight to the canvas and releases its layer.
+- When capturing, it `placeWithLayer`s its child (isolating it from sibling redraws), records `drawContent()` into a `GraphicsLayer`, bumps `area.contentVersion`, then `drawLayer(contentLayer)` to the real canvas, so content is recorded once and drawn from the layer.
+- Position is updated in **`onPlaced`** (root-local, needed before first draw and for lazy-list scroll) and `onGloballyPositioned` (screen position).
+- Android lifecycle bug workaround: release the layer when the Activity drops to `CREATED`, because layers lose repaint tracking after stop→start (haze#497).
+
+### Multiple sources and z-order
+
+This is how Haze handles "several background layers":
+
+- Each source has a `zIndex` and an optional `key`.
+- `HazeSourceSelection.Behind` (the default): if the effect has a same-state **ancestor** `hazeSource`, take only sources with a lower `zIndex` than the nearest one, and never the ancestors themselves (an ancestor contains the effect, which would be a cycle: Haze throws "cannot draw an ancestor hazeSource"). With no such ancestor, take every source.
+- `HazeSourceSelection.All` ignores the ancestor rule. Either can be refined: `.where { it.zIndex >= 1f && it.key != "sensitive" }` (hoist it, since lambdas compare by identity).
+- Selected areas are **sorted by `zIndex`** and each layer is drawn at its offset into the effect's input. That composite is what gets blurred.
+
+```kotlin
+Background(Modifier.hazeSource(state, zIndex = 0f))
+Card(Modifier.hazeSource(state, zIndex = 1f).hazeBlur(HazeInput.Sources(state)))       // sees 0
+TopAppBar(Modifier.hazeSource(state, zIndex = 2f).hazeBlur(HazeInput.Sources(state)))  // sees 0 + 1
+```
+
+Caveat for components: an effect that is a *descendant* of a source can't see that source. A glass control inside a captured screen would lose the screen. That's why LiquidKlass's `GlassScope` lifts glass into an overlay instead (see below).
+
+### Retention
+
+`HazeSourceRetention.KeepLastFrame` (default) keeps drawing the last output through brief source gaps. On Android it isn't a frozen copy, since retained glass can redraw from live source content (ADR-0012). `ClearWhenUnavailable` clears immediately.
+
+### Input sharing (experimental)
+
+`hazeSource(…, inputSharing = HazeInputSharing.Auto | Always | Never)`. With sharing, the source renders once into an `Offscreen` layer that it draws on screen and that every consumer samples, instead of each effect replaying the source's display list. It saves RenderThread CPU but adds GPU work while scrolling, plus roughly 25–33 MiB of peak GPU memory per full-screen source on a Pixel 8a. Sharing clips to bounds plus `inputSharingOutsets`. Default is `Never`.
+
+---
+
+## Step 2 — Android 17 Native Window Backdrop
+
+`HazeInput.Backdrop` can skip source capture entirely using a platform API added in **Android 17 QPR (full SDK 37.2)**:
+
+```kotlin
+val node = RenderNode("HazeBackdrop")
+node.setPosition(left, top, right, bottom)
+node.setBackdropRenderEffect(effect)          // android.graphics.RenderEffect, filters pixels below
+val c = node.beginRecording(w, h)
+c.drawColor(Color.TRANSPARENT)                // SRC_OVER transparent keeps the backdrop composited;
+node.endRecording()                           // recording a CLEAR suppresses it on 37.2
+canvas.drawRenderNode(node)                   // hardware canvas only
+```
+
+- Haze calls `setBackdropRenderEffect` **by reflection** and gates on `Build.VERSION.SDK_INT_FULL` ≥ 37.2, not just API 37. (Our Fold is on 37.0, and the 37.0 SDK jar doesn't have the method.)
+- Opt-in: `HazeFeatureFlags.isPlatformBackdropEnabled = true`, read at attach.
+- It filters the **combined pixels already drawn earlier in the same window**. It can't select sources, include later drawing, or cross dialog/popup windows.
+- Any failure (software canvas, setup or draw error) falls back to the `Sources` fallback for the rest of the attachment. That switch can take a frame, and it's sticky.
+- While native rendering works, fallback sources aren't recorded at all, so there's no capture cost.
+
+---
+
+## Step 3 — Blur
+
+### Delegate selection (`BlurVisualEffect.android.kt`)
+
+```
+blurEnabled && API >= 31 && hardware canvas → RenderEffectBlurVisualEffectDelegate   ← normal path
+blurEnabled (else)                          → RenderScriptBlurVisualEffectDelegate  ← experimental, API ≤ 30
+otherwise                                   → ScrimBlurVisualEffectDelegate         ← color-only
+```
+
+- Blur is **disabled by default on API ≤ 30** (scrim instead). You can enable it with `HazeBlurStyle { blurEnabled(true) }` to get RenderScript, which runs on a background thread and trails content by a frame or more.
+- Re-selected when the canvas's hardware-acceleration state changes.
+
+### The RenderEffect chain (API 31+)
+
+1. `RenderEffect.createBlurEffect(r, r, tileMode)`.
+2. **Noise + tint**: on API 33+ these are fused into one `RuntimeShader` (`COMBINED_NOISE_TINT_SKSL`): the noise `BitmapShader` (`R.drawable.haze_noise`, `REPEAT`, decoded once per process) is soft-light blended over the blur, then the tint is composited. The SkSL is compiled once per process, because animated styles miss the per-node cache every frame. Older levels chain separate shader and blend effects.
+3. Color effects: `HazeColorEffect.tint(color, blendMode)` / `tint(brush)` / `colorFilter(…)`.
+4. Optional mask (`DstIn`) for gradient or custom-shaped blur.
+
+The resulting `RenderEffect` is set on a `GraphicsLayer`. Effects are cached per node in an `LruCache<RenderEffectCacheKey, RenderEffect>(maxSize = 50)`, with a slot fast-path for the unchanged case.
+
+### Progressive (gradient) blur
+
+| API | Approach |
+|---|---|
+| 33+ | Two-pass separable blur in `RuntimeShader`s, radius weighted per pixel by the mask |
+| 31–32, full-resolution mode | Linear gradients drawn as several overlapping bands, each with its own blur radius; the composite is faded once |
+| 31–32 reduced resolution, non-linear types, RenderScript | Uniform blur faded with a gradient alpha mask |
+
+### Performance mode (input scaling)
+
+- Built-in Blur and Glass take `performanceMode: HazePerformanceMode` (or `LocalHazePerformanceMode` for a subtree): `Quality` = `Fixed(1f)`, `Balanced` = `Fixed(0.5f)`, `Performance` = `Fixed(0f)`, or `Fixed(qualityFraction)`, which interpolates the **total input pixel fraction** between an internal minimum and full resolution.
+- **`Default` = `Balanced`.** The adaptive policy from ADR-0004/0005 (radius × area gates, update-cadence weighting, hysteresis) was **removed** from built-ins in Sept 2026 because it wasn't a reliable contract. `Adaptive` is deprecated and behaves like `Default`.
+- Custom effects use `HazeSampling` (`Default`/`Adaptive`, `FullResolution`, `Fixed(pixelFraction)`) instead.
+- `expandLayerBounds = true` (default) grows the captured layer by the blur radius so edges don't clamp-smear.
+- The old "1/3 scale, 25px RenderScript cap" table from Haze 1 no longer describes the RenderEffect path.
+
+---
+
+## Step 4 — Glass (`haze-glass`)
+
+### Renderer (ADR-0002 → ADR-0003)
+
+- ADR-0002 first chose a shared **retained stage graph** (source → blur layer → depth mix → optics → rim/detail), with retained layers per stage and invalidation per stage.
+- Pixel 6 profiling showed the cost was **nested layer replay and Vulkan submission**, not fragment work or capture resolution (dropping to 0.5 input scale didn't help).
+- So on **API 33+** each glass surface became **one source capture layer plus one output layer** carrying a single composed `RenderEffect` DAG:
+  1. blur (semantic two-pass kernels for small or progressive radii, native Gaussian for wide uniform blur);
+  2. sharp↔blurred depth mix;
+  3. optical `RuntimeShader`: refraction, chromatic aberration, tint/tone, Fresnel, shape mask;
+  4. a refraction-detail shader sampling the sharp source, added with premultiplied `Plus`.
+- Rim lighting, interaction lighting and group alpha are separate passes only when needed. Interaction lighting draws as a foreground patch after child content.
+- Two rejected alternatives are worth remembering:
+  - Applying the fused effect directly to the source capture was **slower** than keeping a separate output layer.
+  - Android's native full-resolution blur and blend effects increased `QueueSubmit` time and regressed the benchmark.
+- Below API 33, or over the render budget, `FallbackGlassDelegate` draws blur + tint clipped to the shape(s), with no refraction and no bridges.
+- On Android, a `RuntimeShader` effect gets **one** content input (`createRuntimeShaderEffect(shader, "name")`). Haze shapes its graph around that, rather than a multi-input shader like Skiko allows.
+
+### Containers and merging (ADR-0013)
+
+- `Modifier.hazeGlassContainer(mergeDistance = 16.dp, scrollState, memberTransitionSpec, memberReducedMotionPolicy)` on a common ancestor.
+- Every `hazeGlass` below it becomes a **member**, found with `findNearestAncestor` on a `TraversableNode` key. There's **no explicit state object**: they rejected one because it adds a public type and mismatch cases.
+- The container draws members' glass **behind its own children**. With `Backdrop` input it therefore samples only what was drawn *before the container*.
+- Members within `mergeDistance` form a **cluster**, drawn as one surface over a polynomial smooth-min SDF (`k = mergeDistance`). Facing edges stretch first; a bridge forms below half the distance.
+- **Cap: 4 members per drawn surface** (fixed uniform arrays, same as our `MAX_GLASS_SHAPES`). Extra members draw alone and overlaps get double blur and tint.
+- Only **consecutive members in layout order** can share a surface, so merging never reorders z.
+- Members merge only when input, performance mode and material values match. Shape, tint, background color, light position and interaction response stay per member, and colors blend across the bridge.
+- Optics are sized per container: the largest shortest side among all members.
+- `groupKey` forces a union: consecutive members with the same key draw as **one shape over their bounding box** (iOS `glassEffectUnion`).
+- Member transitions: `MatchedGeometry` (grow out of / retract into a neighbour; the default), `Materialize` (fade), `None`. Pass the lazy list's `ScrollableState` so scroll-driven attaches don't animate.
+- The container draws on its own canvas, so clips and alpha between container and member don't apply to the glass. Use `clipToBounds()` before the container on lazy lists.
 
 ---
 
 ## Position Tracking
 
-The effect node needs to know *where* the source content is relative to itself, in order to sample the right portion of the background. Haze supports three strategies:
-
-| Strategy | API used | When |
-|----------|----------|------|
-| `Local` | `LayoutCoordinates.positionInRoot()` | Same window, simple layouts |
-| `Screen` | `LayoutCoordinates.positionOnScreen()` | Cross-window, `Dialog`, `Popup` |
-| `Auto` | Starts at Local, promotes to Screen | Default |
-
-`LocalView.windowId` is used to detect when source and effect are in different windows, triggering auto-promotion to Screen strategy.
+Internal now (no public `positionStrategy`). `HazePositionStrategy.Auto` uses `positionInRoot()`, and promotes to `positionOnScreen()` when a source is in a different root or window (sibling `ComposeView`s, dialogs, popups), detected via `LocalView` window IDs. Sharing one `HazeState` across a `Dialog` just works with `HazeInput.Sources`.
 
 ---
 
 ## Dirty Tracking & Invalidation
 
-Recomposition alone doesn't trigger redraws when the *background content* changes (e.g., a scrolling list behind the blur). Haze handles this with:
-
-- **`HazeArea.preDrawListeners`** — registered via `ViewTreeObserver.addOnPreDrawListener`. Every frame before drawing, the effect node checks if it needs to invalidate.
-- **Bitmask dirty flags** — `BlurDirtyFields` and internal HazeEffectNode flags track exactly what changed (radius, color, position, area offsets, etc.) to minimize unnecessary work.
-
-On API 31, there's a known issue where `RenderEffect` doesn't trigger redraws automatically, so Haze forces a manual invalidation.
+- Sources set `shouldAutoInvalidate = false` and invalidate manually. Effects track `HazeArea.contentVersion` and per-area `selectionVersion` (bumped on `zIndex`/`key` change), with bitmask dirty fields, and only re-select or re-record what changed.
+- **API ≥ 32**: a re-recorded source layer repaints referencing effects for free, because the effect's layer references the source's `RenderNode`.
+- **API ≤ 31**: Haze forces invalidation on pre-draw. On **API 31 specifically**, RenderNodes sometimes don't repaint, so sources also observe snapshot applies (`Snapshot.registerApplyObserver`) and recapture after **any** snapshot change, even unrelated animations.
+- Cross-window sources also recapture on every snapshot change (unmeasured cost).
+- `TrimMemoryCallback` maps `ComponentCallbacks2` levels to `TrimMemoryLevel` and renderers release retained layers.
 
 ---
 
-## Key Compose APIs Summary
+## Key Compose / Android APIs
 
 | API | Purpose |
 |-----|---------|
-| `GraphicsLayer` | Off-screen render target. Records draw commands, can have `RenderEffect` applied. |
-| `graphicsLayer.renderEffect` | Sets the `android.graphics.RenderEffect` on a layer (API 31+) |
-| `DrawModifierNode` | Modifier node that participates in the draw pass |
-| `ContentDrawScope.drawContent()` | Draws the composable's own content in a custom draw modifier |
-| `ContentDrawScope.drawLayer(layer)` | Renders a pre-recorded `GraphicsLayer` |
-| `CompositingStrategy.Offscreen` | Forces off-screen rendering for correct alpha blending with masks |
-| `BlendMode` | Compositing operators — `DstIn` for masking, `SrcOver` for layering, `Softlight` for noise |
-| `Brush` / `ShaderBrush` | Used for gradient masks and custom shader effects |
-| `RuntimeShader` | SkSL GPU shader (API 33+), used for per-pixel gradient blur |
+| `GraphicsLayer.record { }` / `drawLayer()` | Record a display list once, draw it in several places (each is a `RenderNode`) |
+| `graphicsLayer.renderEffect` | Apply an `android.graphics.RenderEffect` (API 31+) |
+| `RenderEffect.createRuntimeShaderEffect(shader, "input")` | AGSL over the layer content: one input only (API 33+) |
+| `RenderEffect.createChainEffect(outer, inner)` | `inner` applies first |
+| `RenderNode.setBackdropRenderEffect(effect)` | Filter the window's earlier pixels (SDK 37.2, reflection) |
+| `TraversableNode` + `findNearestAncestor` / `traverseDescendants` | Container ↔ member discovery without explicit state |
+| `LayoutAwareModifierNode.onPlaced` | Positions before first draw |
+| `CompositingStrategy.Offscreen` | Shared source render, correct alpha with masks |
 
 ---
 
-## Building Your Own: Minimal Android Backdrop Blur
+## How This Maps to LiquidKlass
 
-Here's the conceptual minimum to reproduce Haze's core trick on API 31+:
+| Concern | Haze 2 | LiquidKlass (`glass/`) |
+|---|---|---|
+| Where glass draws | In place (standalone) or behind a container's children | Lifted into a `GlassScope` overlay, like `SharedTransitionScope` |
+| Backdrop | Tagged `hazeSource`s sorted by `zIndex`, or native backdrop | The scope's whole content minus glass elements, one capture (`GlassBackdrop`) |
+| Glass inside the captured content | Excluded by the ancestor rule (loses the background) | Works: glass elements draw nothing in place |
+| Merging | Proximity clusters plus `groupKey`, found by traversal | Explicit `GlassGroup`, max 4 |
+| Per-surface layer | Capture layer + fused output layer | One layer per batch, sized to shapes + sample reach |
+| Native 37.2 backdrop | Implemented, opt-in | Seam only (`GlassBackdrop`), not implemented |
 
-```kotlin
-// 1. Record the background into a GraphicsLayer
-val backgroundLayer = rememberGraphicsLayer()
-
-Box(
-    Modifier.drawWithContent {
-        // Record background content
-        backgroundLayer.record { this@drawWithContent.drawContent() }
-        // Draw it normally too
-        drawLayer(backgroundLayer)
-    }
-)
-
-// 2. In your overlay composable, read that layer and blur it
-Box(
-    Modifier.drawWithContent {
-        // Draw the captured background, blurred
-        val blurredLayer = rememberGraphicsLayer().apply {
-            record { drawLayer(backgroundLayer) }
-            renderEffect = RenderEffect
-                .createBlurEffect(25f, 25f, Shader.TileMode.CLAMP)
-        }
-        drawLayer(blurredLayer)
-
-        // Draw overlay tint
-        drawRect(Color.White.copy(alpha = 0.3f))
-
-        // Draw own content on top
-        drawContent()
-    }
-)
-```
-
-**Real-world additions you'll likely need:**
-- Position offset math (where in the background layer does your overlay sit?)
-- Input scaling before blur (pass a 1/3-size layer for performance)
-- Noise texture overlay for the frosted look
-- API level checks and RenderScript fallback for pre-31
+Ideas still worth borrowing: `onPlaced` for positions, glass-on-glass via z passes (Haze's sorted sources), per-member colors and lights blended across bridges, `MatchedGeometry` member transitions, and trim-memory release.
 
 ---
 
-## Key Files in This Repo
+## Key Files in Haze
 
 | File | What it does |
 |------|-------------|
-| `haze/src/commonMain/.../Haze.kt` | `HazeState`, `HazeArea` data model |
-| `haze/src/commonMain/.../HazeEffectNode.kt` | Core draw pipeline (565 lines) |
-| `haze/src/commonMain/.../HazeSourceNode.kt` | Background capture node |
-| `haze-blur/src/androidMain/.../BlurVisualEffect.android.kt` | Delegate selection logic |
-| `haze-blur/src/androidMain/.../RenderEffectBlurVisualEffectDelegate.android.kt` | Progressive blur for API 31–32 |
-| `haze-blur/src/androidMain/.../RenderScriptBlurVisualEffectDelegate.kt` | Pre-31 RenderScript path |
-| `haze-blur/src/androidMain/.../RenderScriptContext.kt` | RenderScript wrapper |
-| `haze-blur/src/androidMain/.../BlurRenderEffect.android.kt` | Noise texture implementation |
-| `haze-blur/src/commonMain/.../BlurRenderEffect.kt` | `RenderEffect` creation & chaining |
-| `haze-blur/src/commonMain/.../BlurVisualEffectUtils.kt` | `LruCache` for `RenderEffect` objects |
-| `haze-blur/src/commonMain/.../HazeProgressive.kt` | Gradient blur configuration |
-| `haze-blur/src/commonMain/.../BlurHelpers.kt` | Scaled content layer creation, scrim drawing |
-| `haze/src/androidMain/.../HazeSourceNode.android.kt` | Activity lifecycle layer cleanup |
-| `haze/src/androidMain/.../Utils.android.kt` | Window ID tracking |
+| `haze/.../Haze.kt` | `HazeState`, `HazeArea`, `hazeSource` |
+| `haze/.../HazeInput.kt` | `HazeInput`, `HazeSourceSelection` (`Behind`/`All`/`where`) |
+| `haze/.../HazeSourceNode.kt` (+ `.android.kt`) | On-demand capture, `placeWithLayer`, lifecycle release |
+| `haze/.../HazeEffectNode.kt` | Source selection/sorting, invalidation, backend selection |
+| `haze/.../HazeConfiguredEffectSurface.kt` | `drawInput()`: draws each selected layer at its transform |
+| `haze/.../HazeBackdropRenderer.android.kt` | `setBackdropRenderEffect` via reflection, 37.2 gate |
+| `haze/.../HazeInputSharing.kt` | Shared offscreen source render |
+| `haze/.../HazeEffect.android.kt` | API 31/≤31 forced-invalidation switches |
+| `haze-blur/.../BlurVisualEffect.android.kt`, `BlurDelegateSelection.kt` | RenderEffect / RenderScript / scrim selection |
+| `haze-blur/.../BlurRenderEffect.android.kt` | Noise texture, fused noise+tint SkSL |
+| `haze-blur/.../RenderEffectBlurVisualEffectDelegate.android.kt` | Progressive blur per API level |
+| `haze-blur/.../BlurVisualEffect.kt`, `BlurVisualEffectUtils.kt` | `LruCache` of `RenderEffect`s |
+| `haze-glass/.../RuntimeShaderGlassDelegate.kt`, `GlassShaders.kt` | Fused glass renderer + AGSL |
+| `haze-glass/.../HazeGlassContainer.kt`, `GlassMemberNode.kt`, `GlassClusters.kt`, `GlassMergedField.kt` | Containers, membership, clustering, merged SDF |
+| `docs/adr/0003-*`, `0010-*`, `0013-*` | Fused renderer, Backdrop input, containers |
