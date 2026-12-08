@@ -58,6 +58,7 @@ object GlassSliderDefaults {
         bevelWidth = 14.dp,
         extrusion = 6.dp,
         strength = 10f,
+        aberration = 4f,
     )
 }
 

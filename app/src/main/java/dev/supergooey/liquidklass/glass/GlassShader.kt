@@ -19,9 +19,6 @@ const val MAX_GLASS_SHAPES = 4
 // Pre-refraction blur of the backdrop.
 internal val GlassBlurRadius = 2.dp
 
-// Chromatic aberration offset, in px at full refraction.
-private const val GlassAberration = 32f
-
 /**
  * Renders every registered glass shape in one pass: the shapes are merged into
  * a single smooth-union SDF (so neighbors blob together within `mergeRadius`),
@@ -179,7 +176,7 @@ internal fun RuntimeShader.setGlassAppearanceUniforms(
     setFloatUniform("extrusion", appearance.extrusion.toPx())
     setFloatUniform("bevelWidth", appearance.bevelWidth.toPx())
     setFloatUniform("strength", appearance.strength)
-    setFloatUniform("aberration", GlassAberration)
+    setFloatUniform("aberration", appearance.aberration)
     setFloatUniform("lightAngle", Math.toRadians(45.0).toFloat())
     setFloatUniform("fresnelPower", 1f)
     setFloatUniform("rimSharpness", 4f)
@@ -223,7 +220,7 @@ internal fun glassSampleReach(
     appearance: GlassAppearance,
     mergeRadius: Dp,
     blurRadiusPx: Float,
-): Float = with(density) { mergeRadius.toPx() } + appearance.strength + GlassAberration + blurRadiusPx
+): Float = with(density) { mergeRadius.toPx() } + appearance.strength + appearance.aberration + blurRadiusPx
 
 // Blurs the backdrop, then refracts it through the glass shader. A platform
 // RenderEffect (not Compose's) so a native backdrop can take it as-is.
