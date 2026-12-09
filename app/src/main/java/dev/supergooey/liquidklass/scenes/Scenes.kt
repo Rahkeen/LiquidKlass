@@ -18,9 +18,9 @@ enum class Scene(
         description = "Glass slider on a translucent card over the image grid.",
         content = { SliderScene() },
     ),
-    ButtonGroup(
-        title = "Button Group",
-        description = "Glass media controls: a large play button that morphs and shoves its neighbors.",
-        content = { ButtonGroupScene() },
+    MediaPlayer(
+        title = "Media Player",
+        description = "A looping video with glass media controls that morph and shove each other on press.",
+        content = { MediaPlayerScene() },
     ),
 }
