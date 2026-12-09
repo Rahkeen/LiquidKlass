@@ -6,6 +6,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
@@ -57,9 +58,10 @@ fun GlassControlPanel(
     onAppearanceChange: (GlassAppearance) -> Unit,
     modifier: Modifier = Modifier,
     defaults: GlassAppearance = GlassAppearance(),
+    extraControls: @Composable ColumnScope.() -> Unit = {},
 ) {
     var dragOffset by remember { mutableStateOf(Offset.Zero) }
-    var expanded by remember { mutableStateOf(true) }
+    var expanded by remember { mutableStateOf(false) }
     // Live on-screen geometry, so a drag can be clamped to the window and the
     // panel can never be dragged somewhere you can't grab it again.
     var panelPosition by remember { mutableStateOf(Offset.Zero) }
@@ -121,6 +123,21 @@ fun GlassControlPanel(
                     readout = { "${it.roundToInt()} px" },
                     onValueChange = { onAppearanceChange(appearance.copy(strength = it)) },
                 )
+                ControlSlider(
+                    label = "Aberration",
+                    value = appearance.aberration,
+                    valueRange = 0f..80f,
+                    readout = { "${it.roundToInt()} px" },
+                    onValueChange = { onAppearanceChange(appearance.copy(aberration = it)) },
+                )
+                ControlSlider(
+                    label = "Blur",
+                    value = appearance.blurRadius.value,
+                    valueRange = 0f..20f,
+                    readout = { "%.1f dp".format(it) },
+                    onValueChange = { onAppearanceChange(appearance.copy(blurRadius = it.dp)) },
+                )
+                extraControls()
             }
         }
     }
@@ -160,8 +177,9 @@ private fun GlassControlHeader(
     }
 }
 
+/** A labeled slider row, for a scene's own [GlassControlPanel] extra controls. */
 @Composable
-private fun ControlSlider(
+fun ControlSlider(
     label: String,
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,

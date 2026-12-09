@@ -18,6 +18,7 @@ import androidx.compose.ui.node.ModifierNodeElement
 import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.platform.LocalGraphicsContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
@@ -26,15 +27,17 @@ import kotlin.math.ceil
 import kotlin.math.floor
 
 /**
- * One glass shape as the shader sees it: a rounded rect in scope pixels.
+ * One glass shape as the shader sees it: a rounded rect in scope pixels, with
+ * its corners resolved to physical (left/right) corners.
  * `tint`'s alpha is the tint's strength (0 = clear glass), its rgb the color
  * mixed into the refracted backdrop.
  */
 internal data class GlassBounds(
     val center: Offset,
     val halfSize: Size,
-    val cornerRadius: Float,
+    val cornerRadii: GlassCornerRadii,
     val tint: Color = Color.Transparent,
+    val mergeRadius: Float = 0f,
 )
 
 internal data class GlassScopeElement(
@@ -158,15 +161,16 @@ private fun GlassElementNode.memberIn(root: LayoutCoordinates, density: Density)
     val topLeft = root.localPositionOf(coords, Offset.Zero)
     val width = coords.size.width.toFloat()
     val height = coords.size.height.toFloat()
-    val radiusPx = with(density) { cornerRadius.toPx() }
+    val radii = corners.resolve(currentValueOf(LocalLayoutDirection)) { with(density) { it.toPx() } }
     return GlassMember(
         node = this,
         topLeft = topLeft,
         bounds = GlassBounds(
             center = topLeft + Offset(width / 2f, height / 2f),
             halfSize = Size(width / 2f * scale, height / 2f * scale),
-            cornerRadius = radiusPx * scale,
+            cornerRadii = radii * scale,
             tint = tint,
+            mergeRadius = with(density) { mergeRadius.toPx() },
         ),
     )
 }
@@ -180,9 +184,11 @@ private class GlassBatchRenderer(private val surface: GlassBackdrop.Surface) {
     private val shader = RuntimeShader(GlassShaderSource)
 
     fun DrawScope.draw(batch: GlassBatch, appearance: GlassAppearance, scopeBounds: IntRect) {
-        val shapes = batch.members.map { it.bounds }
-        val blurRadiusPx = GlassBlurRadius.toPx()
-        val reach = glassSampleReach(this, appearance, batch.mergeRadius, blurRadiusPx)
+        // The group's radius is every member's floor.
+        val groupMergePx = batch.mergeRadius.toPx()
+        val shapes = batch.members.map { it.bounds.copy(mergeRadius = maxOf(it.bounds.mergeRadius, groupMergePx)) }
+        val blurRadiusPx = appearance.blurRadius.toPx()
+        val reach = glassSampleReach(appearance, shapes.maxOf { it.mergeRadius }, blurRadiusPx)
         val bounds = shapes
             .map { Rect(it.center - Offset(it.halfSize.width, it.halfSize.height), it.halfSize * 2f) }
             .reduce(Rect::union)
@@ -191,7 +197,7 @@ private class GlassBatchRenderer(private val surface: GlassBackdrop.Surface) {
             .intersect(scopeBounds)
         if (bounds.isEmpty) return
 
-        shader.setGlassAppearanceUniforms(this, appearance, batch.mergeRadius)
+        shader.setGlassAppearanceUniforms(this, appearance)
         shader.setGlassGeometryUniforms(shapes, Offset(bounds.left.toFloat(), bounds.top.toFloat()))
         with(surface) { draw(bounds, glassRenderEffect(shader, blurRadiusPx)) }
     }

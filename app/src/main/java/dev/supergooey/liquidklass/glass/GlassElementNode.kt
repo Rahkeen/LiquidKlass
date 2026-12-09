@@ -15,16 +15,17 @@ import androidx.compose.ui.unit.Dp
 
 internal data class GlassElement(
     val scope: GlassScopeImpl,
-    val cornerRadius: Dp,
+    val corners: GlassCorners,
     val tint: Color,
     val group: GlassGroup?,
     val scale: Float,
     val appearance: GlassAppearance?,
+    val mergeRadius: Dp,
 ) : ModifierNodeElement<GlassElementNode>() {
-    override fun create() = GlassElementNode(scope, cornerRadius, tint, group, scale, appearance)
+    override fun create() = GlassElementNode(scope, corners, tint, group, scale, appearance, mergeRadius)
 
     override fun update(node: GlassElementNode) =
-        node.update(scope, cornerRadius, tint, group, scale, appearance)
+        node.update(scope, corners, tint, group, scale, appearance, mergeRadius)
 }
 
 /**
@@ -36,11 +37,12 @@ internal data class GlassElement(
  */
 internal class GlassElementNode(
     scope: GlassScopeImpl,
-    cornerRadius: Dp,
+    corners: GlassCorners,
     tint: Color,
     group: GlassGroup?,
     scale: Float,
     appearance: GlassAppearance?,
+    mergeRadius: Dp,
 ) : Modifier.Node(),
     DrawModifierNode,
     GlobalPositionAwareModifierNode,
@@ -48,7 +50,7 @@ internal class GlassElementNode(
 
     var scope: GlassScopeImpl = scope
         private set
-    var cornerRadius: Dp = cornerRadius
+    var corners: GlassCorners = corners
         private set
     var tint: Color = tint
         private set
@@ -57,6 +59,8 @@ internal class GlassElementNode(
     var scale: Float = scale
         private set
     var appearance: GlassAppearance? = appearance
+        private set
+    var mergeRadius: Dp = mergeRadius
         private set
 
     var coordinates: LayoutCoordinates? = null
@@ -77,22 +81,24 @@ internal class GlassElementNode(
 
     fun update(
         scope: GlassScopeImpl,
-        cornerRadius: Dp,
+        corners: GlassCorners,
         tint: Color,
         group: GlassGroup?,
         scale: Float,
         appearance: GlassAppearance?,
+        mergeRadius: Dp,
     ) {
         if (scope !== this.scope) {
             this.scope.unregister(this)
             this.scope = scope
             scope.register(this)
         }
-        this.cornerRadius = cornerRadius
+        this.corners = corners
         this.tint = tint
         this.group = group
         this.scale = scale
         this.appearance = appearance
+        this.mergeRadius = mergeRadius
         // Appearance-only changes (e.g. an animated scale) don't move the
         // node, so onGloballyPositioned won't redraw the overlay for them.
         scope.invalidate()

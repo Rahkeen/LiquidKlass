@@ -5,8 +5,6 @@ import android.graphics.RuntimeShader
 import android.graphics.Shader
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.dp
 import org.intellij.lang.annotations.Language
 
 /**
@@ -14,10 +12,7 @@ import org.intellij.lang.annotations.Language
  * shader's uniform arrays are fixed-size; members beyond this draw on their
  * own.
  */
-const val MAX_GLASS_SHAPES = 4
-
-// Pre-refraction blur of the backdrop.
-internal val GlassBlurRadius = 2.dp
+const val MAX_GLASS_SHAPES = 6
 
 /**
  * Renders every registered glass shape in one pass: the shapes are merged into
@@ -34,9 +29,12 @@ internal val GlassShaderSource = """
     uniform int count;
     uniform float2 centers[$MAX_GLASS_SHAPES];
     uniform float2 halfSizes[$MAX_GLASS_SHAPES];
-    uniform float cornerRadii[$MAX_GLASS_SHAPES];
+    // Corner radii: x = top-left, y = top-right, z = bottom-right, w = bottom-left.
+    uniform float4 cornerRadii[$MAX_GLASS_SHAPES];
     // rgb = tint color, a = tint strength (0 = clear glass).
     uniform float4 tints[$MAX_GLASS_SHAPES];
+    // How far each shape reaches to blob with its neighbors (see sceneSDF).
+    uniform float mergeRadii[$MAX_GLASS_SHAPES];
 
     // Shared appearance.
     uniform float extrusion;
@@ -48,7 +46,6 @@ internal val GlassShaderSource = """
     uniform float rimSharpness;
     uniform float rimStrength;
     uniform float rimFloor;
-    uniform float mergeRadius;
 
     const int MAX_GLASS = $MAX_GLASS_SHAPES;
     const float eps = 2.0;
@@ -56,12 +53,16 @@ internal val GlassShaderSource = """
     struct Shape {
         float2 center;
         float2 halfSize;
-        float radius;
+        float4 radii;
+        float merge;
     };
 
-    // positive inside, 0 at edge, negative outside.
-    float sdRoundedRect(float2 p, float2 halfSize, float cornerRadius) {
-        cornerRadius = min(cornerRadius, min(halfSize.x, halfSize.y));
+    // positive inside, 0 at edge, negative outside. Each quadrant uses its own
+    // corner's radius (y points down, so p.y > 0 is the bottom half).
+    float sdRoundedRect(float2 p, float2 halfSize, float4 radii) {
+        float2 side = p.x > 0.0 ? radii.yz : radii.xw;
+        float cornerRadius = p.y > 0.0 ? side.y : side.x;
+        cornerRadius = clamp(cornerRadius, 0.0, min(halfSize.x, halfSize.y));
         float2 q = abs(p) - halfSize + cornerRadius;
         return -(length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - cornerRadius);
     }
@@ -74,14 +75,24 @@ internal val GlassShaderSource = """
         return mix(b, a, h) + k * h * (1.0 - h);
     }
 
-    // Merged distance field across every active shape.
+    // Merged distance field across every active shape. Each shape joins the
+    // union with the larger of its own merge radius and that of the shape
+    // nearest this point so far, i.e. the neighbor it's being joined to, so a
+    // pair blobs within whichever of the two reaches further. One shape with
+    // a big radius bridges to its neighbors while theirs stay crisp elsewhere.
     float sceneSDF(float2 point, Shape shapes[MAX_GLASS]) {
         float d = -1.0e5;
+        float nearest = -1.0e5;
+        float nearestMerge = 0.0;
         for (int i = 0; i < MAX_GLASS; i++) {
             if (i < count) {
                 Shape s = shapes[i];
-                float di = sdRoundedRect(point - s.center, s.halfSize, s.radius);
-                d = smoothUnion(d, di, mergeRadius);
+                float di = sdRoundedRect(point - s.center, s.halfSize, s.radii);
+                d = smoothUnion(d, di, max(s.merge, nearestMerge));
+                if (di > nearest) {
+                    nearest = di;
+                    nearestMerge = s.merge;
+                }
             }
         }
         return d;
@@ -93,16 +104,23 @@ internal val GlassShaderSource = """
     // merge.
     float4 sceneTint(float2 point, Shape shapes[MAX_GLASS], float4 tints[MAX_GLASS]) {
         float d = -1.0e5;
+        float nearest = -1.0e5;
+        float nearestMerge = 0.0;
         float4 tint = float4(0.0);
         for (int i = 0; i < MAX_GLASS; i++) {
             if (i < count) {
                 Shape s = shapes[i];
-                float di = sdRoundedRect(point - s.center, s.halfSize, s.radius);
-                float h = mergeRadius <= 0.0
+                float di = sdRoundedRect(point - s.center, s.halfSize, s.radii);
+                float k = max(s.merge, nearestMerge);
+                float h = k <= 0.0
                     ? (d > di ? 1.0 : 0.0)
-                    : clamp(0.5 + 0.5 * (d - di) / mergeRadius, 0.0, 1.0);
+                    : clamp(0.5 + 0.5 * (d - di) / k, 0.0, 1.0);
                 tint = mix(tints[i], tint, h);
-                d = smoothUnion(d, di, mergeRadius);
+                d = smoothUnion(d, di, k);
+                if (di > nearest) {
+                    nearest = di;
+                    nearestMerge = s.merge;
+                }
             }
         }
         return tint;
@@ -125,7 +143,7 @@ internal val GlassShaderSource = """
     half4 main(float2 point) {
         Shape shapes[MAX_GLASS];
         for (int i = 0; i < MAX_GLASS; i++) {
-            shapes[i] = Shape(centers[i], halfSizes[i], cornerRadii[i]);
+            shapes[i] = Shape(centers[i], halfSizes[i], cornerRadii[i], mergeRadii[i]);
         }
 
         float d = sceneSDF(point, shapes);
@@ -165,13 +183,10 @@ internal val GlassShaderSource = """
 """.trimIndent()
 
 // Sets the appearance uniforms shared by every glass shape (bevel, refraction,
-// rim lighting, merge fillet). Everything outside `appearance` is fixed for
-// now, except mergeRadius which callers can animate (e.g. to blob shapes
-// together as they approach each other).
+// rim lighting). Everything outside `appearance` is fixed for now.
 internal fun RuntimeShader.setGlassAppearanceUniforms(
     density: Density,
     appearance: GlassAppearance,
-    mergeRadius: Dp,
 ) = with(density) {
     setFloatUniform("extrusion", appearance.extrusion.toPx())
     setFloatUniform("bevelWidth", appearance.bevelWidth.toPx())
@@ -182,7 +197,6 @@ internal fun RuntimeShader.setGlassAppearanceUniforms(
     setFloatUniform("rimSharpness", 4f)
     setFloatUniform("rimStrength", 1f)
     setFloatUniform("rimFloor", 0.15f)
-    setFloatUniform("mergeRadius", mergeRadius.toPx())
 }
 
 // Flattens up to MAX_GLASS_SHAPES shapes into the shader's fixed-size
@@ -192,14 +206,19 @@ internal fun RuntimeShader.setGlassGeometryUniforms(shapes: List<GlassBounds>, o
     val active = shapes.take(MAX_GLASS_SHAPES)
     val centers = FloatArray(MAX_GLASS_SHAPES * 2)
     val halfSizes = FloatArray(MAX_GLASS_SHAPES * 2)
-    val radii = FloatArray(MAX_GLASS_SHAPES)
+    val radii = FloatArray(MAX_GLASS_SHAPES * 4)
     val tints = FloatArray(MAX_GLASS_SHAPES * 4)
+    val merges = FloatArray(MAX_GLASS_SHAPES)
     active.forEachIndexed { i, b ->
+        merges[i] = b.mergeRadius
         centers[i * 2] = b.center.x - origin.x
         centers[i * 2 + 1] = b.center.y - origin.y
         halfSizes[i * 2] = b.halfSize.width
         halfSizes[i * 2 + 1] = b.halfSize.height
-        radii[i] = b.cornerRadius
+        radii[i * 4] = b.cornerRadii.topLeft
+        radii[i * 4 + 1] = b.cornerRadii.topRight
+        radii[i * 4 + 2] = b.cornerRadii.bottomRight
+        radii[i * 4 + 3] = b.cornerRadii.bottomLeft
         tints[i * 4] = b.tint.red
         tints[i * 4 + 1] = b.tint.green
         tints[i * 4 + 2] = b.tint.blue
@@ -210,22 +229,26 @@ internal fun RuntimeShader.setGlassGeometryUniforms(shapes: List<GlassBounds>, o
     setFloatUniform("halfSizes", halfSizes)
     setFloatUniform("cornerRadii", radii)
     setFloatUniform("tints", tints)
+    setFloatUniform("mergeRadii", merges)
 }
 
 // How far past its shapes a glass surface can draw (the merge fillet) or
 // sample (refraction, aberration, blur), in px. A surface's backdrop must
 // cover its shapes grown by this much to never sample past its own edge.
 internal fun glassSampleReach(
-    density: Density,
     appearance: GlassAppearance,
-    mergeRadius: Dp,
+    mergeRadiusPx: Float,
     blurRadiusPx: Float,
-): Float = with(density) { mergeRadius.toPx() } + appearance.strength + appearance.aberration + blurRadiusPx
+): Float = mergeRadiusPx + appearance.strength + appearance.aberration + blurRadiusPx
 
-// Blurs the backdrop, then refracts it through the glass shader. A platform
-// RenderEffect (not Compose's) so a native backdrop can take it as-is.
-internal fun glassRenderEffect(shader: RuntimeShader, blurRadiusPx: Float): RenderEffect =
-    RenderEffect.createChainEffect(
-        RenderEffect.createRuntimeShaderEffect(shader, "background"),
-        RenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP)
+// Blurs the backdrop (unless blurRadiusPx is 0), then refracts it through the
+// glass shader. A platform RenderEffect (not Compose's) so a native backdrop
+// can take it as-is.
+internal fun glassRenderEffect(shader: RuntimeShader, blurRadiusPx: Float): RenderEffect {
+    val refraction = RenderEffect.createRuntimeShaderEffect(shader, "background")
+    if (blurRadiusPx <= 0f) return refraction
+    return RenderEffect.createChainEffect(
+        refraction,
+        RenderEffect.createBlurEffect(blurRadiusPx, blurRadiusPx, Shader.TileMode.CLAMP),
     )
+}

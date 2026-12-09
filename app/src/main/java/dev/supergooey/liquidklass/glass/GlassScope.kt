@@ -34,7 +34,7 @@ sealed interface GlassScope {
      * non-glass content in the scope, and ancestor clips, alpha and transforms
      * between the scope and this node don't apply to them.
      *
-     * @param cornerRadius corner radius of the rounded-rect shape; values past
+     * @param corners per-corner radii of the rounded-rect shape; values past
      * half the shortest side clamp to a stadium.
      * @param tint color mixed into the refracted backdrop; alpha is strength.
      * @param group glass sharing a group renders as one surface and blobs
@@ -45,14 +45,29 @@ sealed interface GlassScope {
      * @param appearance overrides the [GlassScope]'s appearance for this
      * glass, e.g. a component's own tuned look. A group renders with its first
      * member's appearance, so give every member the same one.
+     * @param mergeRadius how far this glass reaches to blob with the rest of
+     * its [group], on top of the group's own [GlassGroup.mergeRadius]: two
+     * neighbors blob within the larger of their radii. Animate it to make one
+     * member reach for its neighbors, e.g. while pressed.
      */
+    fun Modifier.glass(
+        corners: GlassCorners,
+        tint: Color = Color.Transparent,
+        group: GlassGroup? = null,
+        scale: Float = 1f,
+        appearance: GlassAppearance? = null,
+        mergeRadius: Dp = 0.dp,
+    ): Modifier
+
+    /** [glass] with the same [cornerRadius] on every corner. */
     fun Modifier.glass(
         cornerRadius: Dp,
         tint: Color = Color.Transparent,
         group: GlassGroup? = null,
         scale: Float = 1f,
         appearance: GlassAppearance? = null,
-    ): Modifier
+        mergeRadius: Dp = 0.dp,
+    ): Modifier = glass(GlassCorners(cornerRadius), tint, group, scale, appearance, mergeRadius)
 }
 
 /**
@@ -109,10 +124,12 @@ internal class GlassScopeImpl : GlassScope {
     }
 
     override fun Modifier.glass(
-        cornerRadius: Dp,
+        corners: GlassCorners,
         tint: Color,
         group: GlassGroup?,
         scale: Float,
         appearance: GlassAppearance?,
-    ): Modifier = this then GlassElement(this@GlassScopeImpl, cornerRadius, tint, group, scale, appearance)
+        mergeRadius: Dp,
+    ): Modifier =
+        this then GlassElement(this@GlassScopeImpl, corners, tint, group, scale, appearance, mergeRadius)
 }
