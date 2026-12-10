@@ -76,10 +76,20 @@ object GlassMediaControlsDefaults {
     val PlayIconSize = 40.dp
 
     /**
-     * Bridges a pressed button to its neighbors. Two shapes `gap` apart only
-     * bridge past 2 * gap, so this is a little over twice [Spacing].
+     * Bridges a pressed button to its neighbors while it shoves them. Two
+     * shapes `gap` apart only bridge past 2 * gap, so this is a little over
+     * twice [Spacing]. It scales with how far the gap is squeezed, so it's
+     * gone once the neighbors catch up and the gap is back to [Spacing].
      */
     val PressMergeRadius = 18.dp
+
+    /**
+     * Drives a pressed button's neighbors. Softer than the pressed button's
+     * own spring, so they lag it: the growing button squeezes the gap (and
+     * blobs into them) before they're shoved clear.
+     */
+    val ShoveStiffness = 60f
+    const val ShoveDamping = 0.8f
 
     /**
      * How far the group reaches to blob while the side buttons travel, at the
@@ -153,7 +163,9 @@ data class GlassMediaControlsColors(
  * width as they travel, so a centered parent keeps it centered.
  *
  * Presses trade space between the buttons, and every pressed button morphs
- * into the same small-cornered rect:
+ * into the same small-cornered rect. The pressed button grows ahead of its
+ * neighbors giving way, so it squeezes the gap and blobs into them, then
+ * shoves them clear: held, the gaps are back to [GlassMediaControlsDefaults.Spacing].
  * - A pressed side button widens a little, taking the room from the play
  *   button.
  * - A pressed play button stretches, squeezing both side buttons (or, with
@@ -181,6 +193,15 @@ fun GlassScope.GlassMediaControls(
     val replayPress = remember { Animatable(0f) }
     val playPress = remember { Animatable(0f) }
     val forwardPress = remember { Animatable(0f) }
+    // The same presses on a softer spring: how far each one has shoved its
+    // neighbors so far. The gap a press squeezes is (press - shove) * growth.
+    val replayShove = remember { Animatable(0f) }
+    val playShove = remember { Animatable(0f) }
+    val forwardShove = remember { Animatable(0f) }
+    val shoveSpec = spring<Float>(
+        dampingRatio = GlassMediaControlsDefaults.ShoveDamping,
+        stiffness = GlassMediaControlsDefaults.ShoveStiffness,
+    )
 
     // 0 = side buttons tucked behind play, 1 = out. Bouncy, so they shoot out
     // past their spots and settle back.
@@ -221,7 +242,10 @@ fun GlassScope.GlassMediaControls(
         content = {
             MediaButton(
                 press = replayPress,
+                shove = replayShove,
                 spatialSpec = spatialSpec,
+                shoveSpec = shoveSpec,
+                gapGrowth = sidePressGrowth,
                 restCorner = GlassMediaControlsDefaults.SideCorner,
                 pressedCorner = GlassMediaControlsDefaults.PressedCorner,
                 enabled = playing,
@@ -237,7 +261,10 @@ fun GlassScope.GlassMediaControls(
             }
             MediaButton(
                 press = playPress,
+                shove = playShove,
                 spatialSpec = spatialSpec,
+                shoveSpec = shoveSpec,
+                gapGrowth = playPressGrowth / 2,
                 restCorner = if (playing) {
                     GlassMediaControlsDefaults.PlayingCorner
                 } else {
@@ -261,7 +288,10 @@ fun GlassScope.GlassMediaControls(
             }
             MediaButton(
                 press = forwardPress,
+                shove = forwardShove,
                 spatialSpec = spatialSpec,
+                shoveSpec = shoveSpec,
+                gapGrowth = sidePressGrowth,
                 restCorner = GlassMediaControlsDefaults.SideCorner,
                 pressedCorner = GlassMediaControlsDefaults.PressedCorner,
                 enabled = playing,
@@ -280,18 +310,28 @@ fun GlassScope.GlassMediaControls(
         val height = GlassMediaControlsDefaults.Height.roundToPx()
         val spacing = GlassMediaControlsDefaults.Spacing.roundToPx()
         val side = GlassMediaControlsDefaults.SideWidth.toPx()
-        // The fully expanded width, whatever the incoming constraints.
-        val total = (2 * side + GlassMediaControlsDefaults.PlayWidth.toPx()).roundToInt() + 2 * spacing
         val growth = sidePressGrowth.toPx()
         val playGrowth = playPressGrowth.toPx()
 
-        // Springs can undershoot below 0; only let presses take space.
+        // Springs can undershoot below 0; only let presses take space. A
+        // pressed button grows with its press; its neighbors give up the room
+        // with its (lagging) shove. Until the shove catches up, the growth
+        // eats into the gaps instead, so the total width never changes.
         val r = replayPress.value.coerceAtLeast(0f)
         val p = playPress.value.coerceAtLeast(0f)
         val f = forwardPress.value.coerceAtLeast(0f)
-        val replayWidth = (side + r * growth - p * playGrowth / 2f).roundToInt()
-        val forwardWidth = (side + f * growth - p * playGrowth / 2f).roundToInt()
-        val playWidth = (total - 2 * spacing - replayWidth - forwardWidth).coerceAtLeast(0)
+        val rs = replayShove.value.coerceAtLeast(0f)
+        val ps = playShove.value.coerceAtLeast(0f)
+        val fs = forwardShove.value.coerceAtLeast(0f)
+        val playBase = GlassMediaControlsDefaults.PlayWidth.toPx()
+        val replayWidth = (side + r * growth - ps * playGrowth / 2f).roundToInt()
+        val forwardWidth = (side + f * growth - ps * playGrowth / 2f).roundToInt()
+        val playWidth = (playBase + p * playGrowth - (rs + fs) * growth)
+            .roundToInt().coerceAtLeast(0)
+        // Each gap shrinks by however far its neighbors' growth is ahead of
+        // their shove. Negative overlaps the shapes, and the merge blobs them.
+        val leftGap = spacing - ((r - rs) * growth + (p - ps) * playGrowth / 2f).roundToInt()
+        val rightGap = spacing - ((f - fs) * growth + (p - ps) * playGrowth / 2f).roundToInt()
 
         val widths = intArrayOf(replayWidth, playWidth, forwardWidth)
         val (replay, play, forward) = measurables.mapIndexed { i, measurable ->
@@ -309,9 +349,9 @@ fun GlassScope.GlassMediaControls(
         // side button just inside the play button's matching edge. The
         // bounce can carry e past 1, flinging them a little further out.
         val e = expansion.coerceAtLeast(0f)
-        val playX = (e * (replay.width + spacing)).roundToInt()
+        val playX = (e * (replay.width + leftGap)).roundToInt()
         val forwardX = playX + play.width - forward.width +
-            (e * (forward.width + spacing)).roundToInt()
+            (e * (forward.width + rightGap)).roundToInt()
         val width = maxOf(playX + play.width, forwardX + forward.width)
         layout(width, height) {
             replay.placeRelative(0, 0)
@@ -326,7 +366,10 @@ fun GlassScope.GlassMediaControls(
 @Composable
 private fun GlassScope.MediaButton(
     press: Animatable<Float, *>,
+    shove: Animatable<Float, *>,
     spatialSpec: AnimationSpec<Float>,
+    shoveSpec: AnimationSpec<Float>,
+    gapGrowth: Dp,
     restCorner: Dp,
     pressedCorner: Dp,
     tint: Color,
@@ -341,7 +384,7 @@ private fun GlassScope.MediaButton(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
-    PressSpring(interactionSource, press, spatialSpec)
+    PressSpring(interactionSource, press, spatialSpec, shove, shoveSpec)
 
     // The spring can overshoot below 0; the shader clamps each radius.
     val corner by animateDpAsState(
@@ -357,7 +400,12 @@ private fun GlassScope.MediaButton(
                 group = group,
                 scale = scale,
                 appearance = appearance,
-                mergeRadius = pressMergeRadius * press.value.coerceAtLeast(0f),
+                // Merges only while this press is squeezing the gap, so it
+                // blobs into its neighbors mid-shove and sits crisp once
+                // they've been pushed clear.
+                mergeRadius = pressMergeRadius *
+                    (gapGrowth / GlassMediaControlsDefaults.Spacing * (press.value - shove.value))
+                        .coerceIn(0f, 1f),
             )
             // After .glass, so it fades the content drawn on the glass.
             .graphicsLayer { alpha = contentAlpha }
@@ -376,15 +424,18 @@ private fun GlassScope.MediaButton(
 }
 
 /**
- * Drives [press] toward 1 while pressed and back to 0 on release. Like M3's
- * button group, a quick tap gets most of the way out before springing back,
- * so even a short press shows the full bump.
+ * Drives [press] toward 1 while pressed and back to 0 on release, and [shove]
+ * after it on its own softer spring. Like M3's button group, a quick tap gets
+ * most of the way out before springing back, so even a short press shows the
+ * full bump.
  */
 @Composable
 private fun PressSpring(
     interactionSource: MutableInteractionSource,
     press: Animatable<Float, *>,
     spatialSpec: AnimationSpec<Float>,
+    shove: Animatable<Float, *>,
+    shoveSpec: AnimationSpec<Float>,
 ) {
     LaunchedEffect(interactionSource, press) {
         interactionSource.interactions
@@ -403,8 +454,10 @@ private fun PressSpring(
                     // In the effect's scope, so a release doesn't cancel it:
                     // the release waits on its progress, then takes over.
                     launch { press.animateTo(1f, spatialSpec) }
+                    launch { shove.animateTo(1f, shoveSpec) }
                 } else {
                     snapshotFlow { press.value }.first { it > 0.75f }
+                    launch { shove.animateTo(0f, shoveSpec) }
                     press.animateTo(0f, spatialSpec)
                 }
             }
