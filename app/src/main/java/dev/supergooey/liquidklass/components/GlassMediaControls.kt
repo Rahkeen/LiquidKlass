@@ -84,7 +84,7 @@ object GlassMediaControlsDefaults {
     val PressMergeRadius = 18.dp
 
     /**
-     * Drives a pressed button's neighbors. Softer than the pressed buxtton's
+     * Drives a pressed button's neighbors. Softer than the pressed button's
      * own spring, so they lag it: the growing button squeezes the gap (and
      * blobs into them) before they're shoved clear. Bouncy, so they overshoot
      * a little when shoved, and again when they come back on release.

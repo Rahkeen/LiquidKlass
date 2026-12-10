@@ -50,12 +50,10 @@ internal val GlassShaderSource = """
     const int MAX_GLASS = $MAX_GLASS_SHAPES;
     const float eps = 2.0;
 
-    struct Shape {
-        float2 center;
-        float2 halfSize;
-        float4 radii;
-        float merge;
-    };
+    // Shape data is read straight from the uniform arrays inside each loop.
+    // Don't gather it into a local struct array: AGSL passes arrays by value,
+    // and copying one into every call below made the shader ~8x slower on
+    // the GPU.
 
     // positive inside, 0 at edge, negative outside. Each quadrant uses its own
     // corner's radius (y points down, so p.y > 0 is the bottom half).
@@ -80,80 +78,74 @@ internal val GlassShaderSource = """
     // nearest this point so far, i.e. the neighbor it's being joined to, so a
     // pair blobs within whichever of the two reaches further. One shape with
     // a big radius bridges to its neighbors while theirs stay crisp elsewhere.
-    float sceneSDF(float2 point, Shape shapes[MAX_GLASS]) {
+    float sceneSDF(float2 point) {
         float d = -1.0e5;
         float nearest = -1.0e5;
         float nearestMerge = 0.0;
         for (int i = 0; i < MAX_GLASS; i++) {
-            if (i < count) {
-                Shape s = shapes[i];
-                float di = sdRoundedRect(point - s.center, s.halfSize, s.radii);
-                d = smoothUnion(d, di, max(s.merge, nearestMerge));
-                if (di > nearest) {
-                    nearest = di;
-                    nearestMerge = s.merge;
-                }
+            if (i >= count) break;
+            float di = sdRoundedRect(point - centers[i], halfSizes[i], cornerRadii[i]);
+            float merge = mergeRadii[i];
+            d = smoothUnion(d, di, max(merge, nearestMerge));
+            if (di > nearest) {
+                nearest = di;
+                nearestMerge = merge;
             }
         }
         return d;
     }
 
-    // Blends each shape's tint using the same per-pair weight smoothUnion
-    // uses to blend distances, so the tint seam tracks the geometric seam:
-    // pure per-shape tint away from other shapes, smoothly mixed where they
-    // merge.
-    float4 sceneTint(float2 point, Shape shapes[MAX_GLASS], float4 tints[MAX_GLASS]) {
+    // sceneSDF, also blending each shape's tint into `tint` with the same
+    // per-pair weight smoothUnion uses to blend distances, so the tint seam
+    // tracks the geometric seam: pure per-shape tint away from other shapes,
+    // smoothly mixed where they merge.
+    float sceneSDFTint(float2 point, out float4 tint) {
         float d = -1.0e5;
         float nearest = -1.0e5;
         float nearestMerge = 0.0;
-        float4 tint = float4(0.0);
+        tint = float4(0.0);
         for (int i = 0; i < MAX_GLASS; i++) {
-            if (i < count) {
-                Shape s = shapes[i];
-                float di = sdRoundedRect(point - s.center, s.halfSize, s.radii);
-                float k = max(s.merge, nearestMerge);
-                float h = k <= 0.0
-                    ? (d > di ? 1.0 : 0.0)
-                    : clamp(0.5 + 0.5 * (d - di) / k, 0.0, 1.0);
-                tint = mix(tints[i], tint, h);
-                d = smoothUnion(d, di, k);
-                if (di > nearest) {
-                    nearest = di;
-                    nearestMerge = s.merge;
-                }
+            if (i >= count) break;
+            float di = sdRoundedRect(point - centers[i], halfSizes[i], cornerRadii[i]);
+            float merge = mergeRadii[i];
+            float k = max(merge, nearestMerge);
+            float h = k <= 0.0
+                ? (d > di ? 1.0 : 0.0)
+                : clamp(0.5 + 0.5 * (d - di) / k, 0.0, 1.0);
+            tint = mix(tints[i], tint, h);
+            d = smoothUnion(d, di, k);
+            if (di > nearest) {
+                nearest = di;
+                nearestMerge = merge;
             }
         }
-        return tint;
+        return d;
     }
 
-    float sceneHeight(float2 point, Shape shapes[MAX_GLASS]) {
-        float d = sceneSDF(point, shapes);
+    float sceneHeight(float2 point) {
+        float d = sceneSDF(point);
         float t = clamp(d / bevelWidth, 0.0, 1.0);
         return extrusion * sqrt(1.0 - (1.0 - t) * (1.0 - t));
     }
 
-    float3 sceneNormal(float2 point, Shape shapes[MAX_GLASS]) {
-        float hL = sceneHeight(point - float2(eps, 0.0), shapes);
-        float hR = sceneHeight(point + float2(eps, 0.0), shapes);
-        float hD = sceneHeight(point - float2(0.0, eps), shapes);
-        float hU = sceneHeight(point + float2(0.0, eps), shapes);
+    float3 sceneNormal(float2 point) {
+        float hL = sceneHeight(point - float2(eps, 0.0));
+        float hR = sceneHeight(point + float2(eps, 0.0));
+        float hD = sceneHeight(point - float2(0.0, eps));
+        float hU = sceneHeight(point + float2(0.0, eps));
         return normalize(float3(hL - hR, hD - hU, 2.0 * eps));
     }
 
     half4 main(float2 point) {
-        Shape shapes[MAX_GLASS];
-        for (int i = 0; i < MAX_GLASS; i++) {
-            shapes[i] = Shape(centers[i], halfSizes[i], cornerRadii[i], mergeRadii[i]);
-        }
-
-        float d = sceneSDF(point, shapes);
+        float4 tint;
+        float d = sceneSDFTint(point, tint);
         float aa = 1.0;
         float mask = smoothstep(-aa, aa, d);
         if (mask <= 0.0) {
             return half4(0.0);
         }
 
-        float3 n = sceneNormal(point, shapes);
+        float3 n = sceneNormal(point);
 
         float3 viewDir = float3(0.0, 0.0, 1.0);
         float eta = 1.0 / 1.5;
@@ -166,7 +158,6 @@ internal val GlassShaderSource = """
         half b = background.eval(point + offset - abOffset).b;
         half3 refracted_color = half3(r, g, b);
 
-        float4 tint = sceneTint(point, shapes, tints);
         half3 tinted_color = mix(refracted_color, half3(tint.rgb), tint.a);
 
         // Angled, mirrored rim lighting.
