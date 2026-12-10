@@ -70,7 +70,7 @@ object GlassMediaControlsDefaults {
     val SideCorner = Height / 2
 
     /** Every button presses into the same small-cornered rect. */
-    val PressedCorner = 12.dp
+    val PressedCorner = 16.dp
 
     val SideIconSize = 32.dp
     val PlayIconSize = 40.dp
