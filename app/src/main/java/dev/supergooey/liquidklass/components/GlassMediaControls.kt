@@ -84,12 +84,13 @@ object GlassMediaControlsDefaults {
     val PressMergeRadius = 18.dp
 
     /**
-     * Drives a pressed button's neighbors. Softer than the pressed button's
+     * Drives a pressed button's neighbors. Softer than the pressed buxtton's
      * own spring, so they lag it: the growing button squeezes the gap (and
-     * blobs into them) before they're shoved clear.
+     * blobs into them) before they're shoved clear. Bouncy, so they overshoot
+     * a little when shoved, and again when they come back on release.
      */
     val ShoveStiffness = 60f
-    const val ShoveDamping = 0.8f
+    const val ShoveDamping = 0.45f
 
     /**
      * How far the group reaches to blob while the side buttons travel, at the
@@ -203,12 +204,17 @@ fun GlassScope.GlassMediaControls(
         stiffness = GlassMediaControlsDefaults.ShoveStiffness,
     )
 
-    // 0 = side buttons tucked behind play, 1 = out. Bouncy, so they shoot out
-    // past their spots and settle back.
+    // 0 = side buttons tucked behind play, 1 = out. Out, a bouncy spring
+    // shoots them past their spots and they settle back; in, an unbouncy one
+    // merges them into the play button smoothly.
     val expansion by animateFloatAsState(
         targetValue = if (playing) 1f else 0f,
         animationSpec = spring(
-            dampingRatio = Spring.DampingRatioLowBouncy,
+            dampingRatio = if (playing) {
+                Spring.DampingRatioLowBouncy
+            } else {
+                Spring.DampingRatioNoBouncy
+            },
             stiffness = Spring.StiffnessLow,
             visibilityThreshold = 0.0001f,
         ),
@@ -320,9 +326,11 @@ fun GlassScope.GlassMediaControls(
         val r = replayPress.value.coerceAtLeast(0f)
         val p = playPress.value.coerceAtLeast(0f)
         val f = forwardPress.value.coerceAtLeast(0f)
-        val rs = replayShove.value.coerceAtLeast(0f)
-        val ps = playShove.value.coerceAtLeast(0f)
-        val fs = forwardShove.value.coerceAtLeast(0f)
+        // Shoves aren't clamped: their overshoot below 0 on release is the
+        // neighbors bouncing back past their resting size.
+        val rs = replayShove.value
+        val ps = playShove.value
+        val fs = forwardShove.value
         val playBase = GlassMediaControlsDefaults.PlayWidth.toPx()
         val replayWidth = (side + r * growth - ps * playGrowth / 2f).roundToInt()
         val forwardWidth = (side + f * growth - ps * playGrowth / 2f).roundToInt()
