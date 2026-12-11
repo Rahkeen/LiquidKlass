@@ -12,7 +12,7 @@ import org.intellij.lang.annotations.Language
  * shader's uniform arrays are fixed-size; members beyond this draw on their
  * own.
  */
-const val MAX_GLASS_SHAPES = 6
+const val MAX_GLASS_SHAPES = 8
 
 /**
  * Renders every registered glass shape in one pass: the shapes are merged into

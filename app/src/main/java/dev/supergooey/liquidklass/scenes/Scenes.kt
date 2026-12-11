@@ -23,4 +23,9 @@ enum class Scene(
         description = "A looping video with glass media controls that morph and shove each other on press.",
         content = { MediaPlayerScene() },
     ),
+    FabMenu(
+        title = "FAB Menu",
+        description = "A glass FAB that turns into a close button, with menu items gooing out of it.",
+        content = { FabMenuScene() },
+    ),
 }

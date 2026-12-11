@@ -11,7 +11,6 @@ import androidx.compose.animation.core.AnimationSpec
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -24,11 +23,9 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -41,12 +38,6 @@ import dev.supergooey.liquidklass.glass.GlassAppearance
 import dev.supergooey.liquidklass.glass.GlassCorners
 import dev.supergooey.liquidklass.glass.GlassGroup
 import dev.supergooey.liquidklass.glass.GlassScope
-import kotlinx.coroutines.flow.collectLatest
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.scan
-import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 object GlassMediaControlsDefaults {
@@ -428,47 +419,6 @@ private fun GlassScope.MediaButton(
         contentAlignment = Alignment.Center,
     ) {
         content()
-    }
-}
-
-/**
- * Drives [press] toward 1 while pressed and back to 0 on release, and [shove]
- * after it on its own softer spring. Like M3's button group, a quick tap gets
- * most of the way out before springing back, so even a short press shows the
- * full bump.
- */
-@Composable
-private fun PressSpring(
-    interactionSource: MutableInteractionSource,
-    press: Animatable<Float, *>,
-    spatialSpec: AnimationSpec<Float>,
-    shove: Animatable<Float, *>,
-    shoveSpec: AnimationSpec<Float>,
-) {
-    LaunchedEffect(interactionSource, press) {
-        interactionSource.interactions
-            .scan(emptySet<PressInteraction.Press>()) { presses, interaction ->
-                when (interaction) {
-                    is PressInteraction.Press -> presses + interaction
-                    is PressInteraction.Release -> presses - interaction.press
-                    is PressInteraction.Cancel -> presses - interaction.press
-                    else -> presses
-                }
-            }
-            .map { it.isNotEmpty() }
-            .distinctUntilChanged()
-            .collectLatest { isPressed ->
-                if (isPressed) {
-                    // In the effect's scope, so a release doesn't cancel it:
-                    // the release waits on its progress, then takes over.
-                    launch { press.animateTo(1f, spatialSpec) }
-                    launch { shove.animateTo(1f, shoveSpec) }
-                } else {
-                    snapshotFlow { press.value }.first { it > 0.75f }
-                    launch { shove.animateTo(0f, shoveSpec) }
-                    press.animateTo(0f, spatialSpec)
-                }
-            }
     }
 }
 

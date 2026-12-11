@@ -71,27 +71,10 @@ private enum class Video(val label: String, val url: String) {
     Flowers("Yellow flowers", "https://assets.mixkit.co/videos/1173/1173-1080.mp4"),
 }
 
-/** Theme seed colors. Null uses the wallpaper's dynamic colors. */
-private val Seeds: List<Color?> = listOf(
-    null,
-    Color(0xFF4285F4), // blue
-    Color(0xFF009688), // teal
-    Color(0xFF4CAF50), // green
-    Color(0xFFFFC107), // amber
-    Color(0xFFFF7043), // coral
-    Color(0xFFE91E63), // pink
-    Color(0xFF7E57C2), // purple
-)
-
 private const val SeekIncrementMs = 10_000L
-
-/** M3's default drag handle: 4dp tall with 22dp above and below. */
-private val DragHandleHeight = 48.dp
 
 /** This scene's glass: sharper than the default. */
 private val SceneAppearance = GlassMediaControlsDefaults.Appearance.copy(blurRadius = 1.dp)
-
-private val SwatchSize = 40.dp
 
 /**
  * A looping video on black, cropped (aspect ratio kept) into a full-width
@@ -223,62 +206,6 @@ private fun TweaksSheet(
                     onClick = { onVideoChange(it) },
                     label = { Text(it.label) },
                 )
-            }
-        }
-    }
-}
-
-/**
- * A row of color swatches. The first is the wallpaper's dynamic primary,
- * marked with a wallpaper icon. The selected swatch gets an outline ring.
- */
-@Composable
-private fun SeedSelector(
-    seed: Color?,
-    dark: Boolean,
-    onSeedChange: (Color?) -> Unit,
-) {
-    val context = LocalContext.current
-    val wallpaper = remember(dark) {
-        if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    }
-    Row(
-        modifier = Modifier.horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Seeds.forEach { color ->
-            val selected = color == seed
-            Box(
-                modifier = Modifier
-                    .size(SwatchSize)
-                    .clip(CircleShape)
-                    .selectable(
-                        selected = selected,
-                        role = Role.RadioButton,
-                        onClick = { onSeedChange(color) },
-                    )
-                    .semantics {
-                        contentDescription = if (color == null) "Wallpaper colors" else "Seed color"
-                    }
-                    .then(
-                        if (selected) {
-                            Modifier.border(3.dp, MaterialTheme.colorScheme.onSurface, CircleShape)
-                        } else {
-                            Modifier
-                        }
-                    )
-                    .padding(if (selected) 6.dp else 0.dp)
-                    .background(color ?: wallpaper.primary, CircleShape),
-                contentAlignment = Alignment.Center,
-            ) {
-                if (color == null) {
-                    Icon(
-                        Icons.Filled.Wallpaper,
-                        contentDescription = null,
-                        tint = wallpaper.onPrimary,
-                        modifier = Modifier.size(18.dp),
-                    )
-                }
             }
         }
     }

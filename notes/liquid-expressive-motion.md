@@ -159,7 +159,7 @@ aligned parent keeps it in place without extra work.
 
 ## Checklist for a new component
 
-- [ ] All shapes in one `GlassGroup` (≤ `MAX_GLASS_SHAPES`, currently 6)
+- [ ] All shapes in one `GlassGroup` (≤ `MAX_GLASS_SHAPES`, currently 8)
 - [ ] Hidden pieces tucked *behind* the main shape and coming out of it
 - [ ] Merge radius 0 at rest, driven by travel (bell curve) and/or squeeze (lag)
 - [ ] Resting merge radius < 2 × resting gap, so neighbors don't fuse
