@@ -114,20 +114,8 @@ object GlassFabMenuDefaults {
     /** How far the pressed FAB / close button grows, about its center. */
     val FabPressGrowth = 8.dp
 
-    /**
-     * How far a pressed piece reaches for its neighbors while the press is
-     * leading. Two shapes `gap` apart bridge past 2 * gap: comfortably past
-     * the 4dp item gap, and just past the close button's 8dp gap, so a press
-     * blobs into the pieces next to it and then pinches off once held.
-     */
-    val PressMergeRadius = 20.dp
-
-    /**
-     * Scales how strongly `press - shove` (how far the press leads its lagging
-     * twin) turns into reach. That difference peaks around 0.5, so 2 lets the
-     * reach hit [PressMergeRadius] at the peak.
-     */
-    const val PressReachGain = 2f
+    // Presses never merge: an item only widens sideways and the close button
+    // grows by a few dp, so neither reaches its neighbors. Only travel blobs.
 
     /**
      * How far a traveling item reaches to blob, at the midpoint of its trip.
@@ -173,9 +161,6 @@ object GlassFabMenuDefaults {
         visibilityThreshold = 0.0001f,
     )
 
-    /** Drives the lagging twin of a press. Same soft reactor spring as the media controls. */
-    val ShoveStiffness = 60f
-    const val ShoveDamping = 0.45f
 
     /**
      * An Add icon that turns 45° into an X as the FAB becomes the close
@@ -247,7 +232,6 @@ class GlassFabMenuScope internal constructor(
     internal val appearance: GlassAppearance,
     internal val tintAlpha: Float,
     internal val travelMergeRadius: Dp,
-    internal val pressMergeRadius: Dp,
 )
 
 /** The menu's animation drivers, shared by the menu's layout and its items. */
@@ -273,7 +257,6 @@ internal class GlassFabMenuState {
 private class GlassFabMenuItemSlot {
     var index by mutableIntStateOf(-1)
     val press = Animatable(0f)
-    val shove = Animatable(0f)
 }
 
 /**
@@ -298,7 +281,6 @@ fun GlassScope.GlassFabMenu(
     fabSize: GlassFabSize = GlassFabSize.Baseline,
     appearance: GlassAppearance = GlassFabMenuDefaults.Appearance,
     travelMergeRadius: Dp = GlassFabMenuDefaults.TravelMergeRadius,
-    pressMergeRadius: Dp = GlassFabMenuDefaults.PressMergeRadius,
     tintAlpha: Float = GlassFabMenuDefaults.TintAlpha,
     staggerDelayMillis: Long = GlassFabMenuDefaults.StaggerDelayMillis,
     fabIcon: @Composable (progress: () -> Float) -> Unit = GlassFabMenuDefaults.AddToCloseIcon,
@@ -331,7 +313,7 @@ fun GlassScope.GlassFabMenu(
     }
 
     val scope = remember(
-        this, group, state, expanded, colors, appearance, tintAlpha, travelMergeRadius, pressMergeRadius,
+        this, group, state, expanded, colors, appearance, tintAlpha, travelMergeRadius,
     ) {
         GlassFabMenuScope(
             glassScope = this,
@@ -343,7 +325,6 @@ fun GlassScope.GlassFabMenu(
             appearance = appearance,
             tintAlpha = tintAlpha,
             travelMergeRadius = travelMergeRadius,
-            pressMergeRadius = pressMergeRadius,
         )
     }
 
@@ -361,7 +342,6 @@ fun GlassScope.GlassFabMenu(
                 tintAlpha = tintAlpha,
                 group = group,
                 appearance = appearance,
-                pressMergeRadius = pressMergeRadius,
                 icon = fabIcon,
             )
         },
@@ -418,8 +398,9 @@ fun GlassScope.GlassFabMenu(
 /**
  * A menu item: a 56dp glass pill with an icon and a label, hugging its
  * content. It comes out of the close button as a circle and unrolls into
- * the pill; pressed, it squishes toward [GlassFabMenuDefaults.PressedCorner],
- * widens toward the leading edge, and reaches for its neighbors.
+ * the pill; pressed, it squishes toward [GlassFabMenuDefaults.PressedCorner]
+ * and widens toward the leading edge. It doesn't blob into its neighbors:
+ * widening sideways leaves the gaps between items alone.
  */
 @Composable
 fun GlassFabMenuScope.GlassFabMenuItem(
@@ -446,16 +427,11 @@ fun GlassFabMenuScope.GlassFabMenuItem(
         interactionSource = interactionSource,
         press = slot.press,
         spatialSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
-        shove = slot.shove,
-        shoveSpec = spring(GlassFabMenuDefaults.ShoveDamping, GlassFabMenuDefaults.ShoveStiffness),
     )
     val squish by animateFloatAsState(
         targetValue = if (pressed) 1f else 0f,
         animationSpec = MaterialTheme.motionScheme.fastSpatialSpec(),
     )
-    val reach = pressMergeRadius *
-        ((slot.press.value - slot.shove.value) * GlassFabMenuDefaults.PressReachGain).coerceIn(0f, 1f)
-
     val count = state.itemCount
     val isTop = index == count - 1
     val semantics = when {
@@ -483,7 +459,7 @@ fun GlassFabMenuScope.GlassFabMenuItem(
                     group = group,
                     scale = 1f - shrink,
                     appearance = appearance,
-                    mergeRadius = maxOf(travelMergeRadius * travel, reach),
+                    mergeRadius = travelMergeRadius * travel,
                 )
                 // After .glass, so it fades the content drawn on the glass.
                 .graphicsLayer { alpha = contentAlpha }
@@ -538,19 +514,15 @@ private fun GlassScope.GlassToggleFab(
     tintAlpha: Float,
     group: GlassGroup,
     appearance: GlassAppearance,
-    pressMergeRadius: Dp,
     icon: @Composable (progress: () -> Float) -> Unit,
 ) {
     val press = remember { Animatable(0f) }
-    val shove = remember { Animatable(0f) }
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     PressSpring(
         interactionSource = interactionSource,
         press = press,
         spatialSpec = MaterialTheme.motionScheme.slowSpatialSpec(),
-        shove = shove,
-        shoveSpec = spring(GlassFabMenuDefaults.ShoveDamping, GlassFabMenuDefaults.ShoveStiffness),
     )
     val squish by animateFloatAsState(
         targetValue = if (pressed) 1f else 0f,
@@ -565,8 +537,6 @@ private fun GlassScope.GlassToggleFab(
     val corner = lerp(restCorner, GlassFabMenuDefaults.PressedCorner, squish)
     val tint = lerp(colors.fabContainerColor, colors.closeContainerColor, pc).copy(alpha = tintAlpha)
     val contentColor = lerp(colors.fabContentColor, colors.closeContentColor, pc)
-    val reach = pressMergeRadius *
-        ((press.value - shove.value) * GlassFabMenuDefaults.PressReachGain).coerceIn(0f, 1f)
 
     Box(
         modifier = Modifier
@@ -590,7 +560,6 @@ private fun GlassScope.GlassToggleFab(
                 tint = tint,
                 group = group,
                 appearance = appearance,
-                mergeRadius = reach,
             )
             .semantics {
                 contentDescription = "Toggle menu"

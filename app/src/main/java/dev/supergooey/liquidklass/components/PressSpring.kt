@@ -22,7 +22,7 @@ internal const val PressReleaseThreshold = 0.75f
 
 /**
  * Drives [press] toward 1 while pressed and back to 0 on release, and [shove]
- * after it on its own softer spring. Like M3's button group, a quick tap gets
+ * (if given) after it on its own softer spring. Like M3's button group, a quick tap gets
  * most of the way out before springing back, so even a short press shows the
  * full bump.
  *
@@ -35,8 +35,8 @@ internal fun PressSpring(
     interactionSource: MutableInteractionSource,
     press: Animatable<Float, *>,
     spatialSpec: AnimationSpec<Float>,
-    shove: Animatable<Float, *>,
-    shoveSpec: AnimationSpec<Float>,
+    shove: Animatable<Float, *>? = null,
+    shoveSpec: AnimationSpec<Float> = spatialSpec,
 ) {
     LaunchedEffect(interactionSource, press) {
         interactionSource.interactions
@@ -55,10 +55,10 @@ internal fun PressSpring(
                     // In the effect's scope, so a release doesn't cancel it:
                     // the release waits on its progress, then takes over.
                     launch { press.animateTo(1f, spatialSpec) }
-                    launch { shove.animateTo(1f, shoveSpec) }
+                    if (shove != null) launch { shove.animateTo(1f, shoveSpec) }
                 } else {
                     snapshotFlow { press.value }.first { it > PressReleaseThreshold }
-                    launch { shove.animateTo(0f, shoveSpec) }
+                    if (shove != null) launch { shove.animateTo(0f, shoveSpec) }
                     press.animateTo(0f, spatialSpec)
                 }
             }
