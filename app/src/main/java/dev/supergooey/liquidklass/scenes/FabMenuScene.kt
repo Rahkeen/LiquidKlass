@@ -84,7 +84,7 @@ fun FabMenuScene() {
     val systemDark = isSystemInDarkTheme()
     var dark by remember { mutableStateOf(systemDark) }
     var colorSet by remember { mutableStateOf(ColorSet.Primary) }
-    var fabSize by remember { mutableStateOf(GlassFabSize.Baseline) }
+    var fabSize by remember { mutableStateOf(GlassFabSize.Large) }
     var itemCount by remember { mutableIntStateOf(4) }
     var rtl by remember { mutableStateOf(false) }
     var travelMerge by remember { mutableFloatStateOf(GlassFabMenuDefaults.TravelMergeRadius.value) }
@@ -143,7 +143,8 @@ fun FabMenuScene() {
                         ) {
                             MenuEntries.take(itemCount).forEach { entry ->
                                 GlassFabMenuItem(
-                                    onClick = { expanded = false },
+                                    // Only the FAB opens and closes the menu for now.
+                                    onClick = {},
                                     icon = { Icon(entry.icon, contentDescription = null) },
                                     text = { Text(entry.label) },
                                 )
