@@ -7,6 +7,9 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.interaction.PressInteraction
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +29,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -34,9 +38,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.layout.layoutId
@@ -44,12 +54,16 @@ import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.lerp
 import androidx.compose.ui.util.lerp
@@ -60,6 +74,7 @@ import dev.supergooey.liquidklass.glass.GlassScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.round
 import kotlin.math.roundToInt
 
 /**
@@ -283,6 +298,31 @@ internal class GlassFabMenuState {
 
     fun expansionOf(index: Int): Float = expansions.getOrNull(index)?.value ?: 0f
 
+    // Each item's slot and where the layout last placed it, in the menu's
+    // coordinates, for hit testing a press that sweeps across the stack.
+    val slots = arrayOfNulls<GlassFabMenuItemSlot>(MaxItems)
+    val itemBounds = Array(MaxItems) { Rect.Zero }
+
+    /**
+     * The item under [position] (menu coordinates), or -1. Inside a gap next
+     * to the [current] item it holds on to that one, so sliding between
+     * neighbors doesn't flicker through "nothing". The pressed item has also
+     * grown into its gaps, which makes it a little sticky on its own.
+     */
+    fun itemAt(position: Offset, current: Int, gapPx: Float): Int {
+        // The current item first, gaps included: where a squeezed gap lets
+        // two items overlap, it keeps the press instead of the lower one
+        // taking it, reshaping the stack, and maybe handing it back.
+        if (current in 0 until itemCount && slots[current]?.enabled == true) {
+            val b = itemBounds[current]
+            if (Rect(b.left, b.top - gapPx, b.right, b.bottom + gapPx).contains(position)) return current
+        }
+        for (i in 0 until itemCount) {
+            if (slots[i]?.enabled == true && itemBounds[i].contains(position)) return i
+        }
+        return -1
+    }
+
     /**
      * How presses reshape the stack, in px: the media controls' trade of
      * space, turned vertical. Piece 0 is the close button, piece j > 0 is item
@@ -352,10 +392,16 @@ internal class GlassFabMenuState {
 /**
  * Tags an item for the menu's layout. The layout writes the item's [index]
  * (its position in the stack, which the item can't know on its own), and
- * the item picks up its press springs from the menu by it.
+ * the item picks up its press springs from the menu by it. The rest is what
+ * a press sweeping across the stack needs to press and click any item.
  */
-private class GlassFabMenuItemSlot {
+internal class GlassFabMenuItemSlot {
     var index by mutableIntStateOf(-1)
+    val interactionSource = MutableInteractionSource()
+    var onClick: () -> Unit = {}
+
+    /** Out and settled enough to press: the menu's open and its label's showing. */
+    var enabled = false
 }
 
 /**
@@ -479,9 +525,25 @@ fun GlassScope.GlassFabMenu(
 
         val (heightDeltas, gapDeltas) = with(state) { pressDeltas(items.size, expanded) }
 
+        // Each item's top and height in fractional px, stacked up from the
+        // close button's (pressed) top with every piece's pressed height and
+        // every gap's squeeze, then blended from tucked (e = 0: exactly
+        // behind the close button) to its slot (e = 1; past 1 flings it
+        // higher). Only rounded at the very end, edge by edge.
+        val heights = FloatArray(items.size) { i -> (itemHeight + heightDeltas[i + 1]).coerceAtLeast(0f) }
+        val tops = FloatArray(items.size)
+        var floor = fabTop - heightDeltas[0] - (closeGap + gapDeltas.getOrElse(0) { 0f })
+        for (i in items.indices) {
+            val restTop = floor - heights[i]
+            floor = restTop - (itemGap + gapDeltas.getOrElse(i + 1) { 0f })
+            val e = state.expansions[i].value.coerceAtLeast(0f)
+            tops[i] = fabTop + e * (restTop - fabTop)
+        }
+
         val itemPlaceables = items.mapIndexed { i, measurable ->
             val slot = measurable.layoutId as? GlassFabMenuItemSlot
             if (slot != null && slot.index != i) slot.index = i
+            state.slots[i] = slot
             val e = state.expansions[i].value
             // Travels as a circle, then unrolls into a pill. Clamped: the
             // bounce overshoots vertically, never wider than the content.
@@ -489,25 +551,28 @@ fun GlassScope.GlassFabMenu(
                 .coerceIn(0f, 1f)
             val press = state.itemPresses[i].value.coerceAtLeast(0f)
             val w = (lerp(itemHeight, fullWidths[i].toFloat(), widen) + press * pressGrowth).roundToInt()
-            val h = (itemHeight + heightDeltas[i + 1]).roundToInt().coerceAtLeast(0)
+            // Rounds this item's edges, not its height: rounding each height
+            // on its own and stacking them adds the errors up the stack, so
+            // items no press touches would jump a pixel or two as the
+            // springs cross their .5s. Edges only move when the item does.
+            val h = (round(tops[i] + heights[i]) - round(tops[i])).toInt()
             measurable.measure(Constraints.fixed(w, h))
         }
 
-        // Resting tops, stacked up from the close button's (pressed) top
-        // with every piece's pressed height and every gap's squeeze.
-        val restTops = FloatArray(items.size)
-        var floor = fabTop - heightDeltas[0] - (closeGap + gapDeltas.getOrElse(0) { 0f })
-        itemPlaceables.forEachIndexed { i, placeable ->
-            restTops[i] = floor - placeable.height
-            floor = restTops[i] - (itemGap + gapDeltas.getOrElse(i + 1) { 0f })
-        }
+        for (i in items.size until MaxItems) state.slots[i] = null
 
         layout(width, fabTop + fabSlot) {
             itemPlaceables.forEachIndexed { i, placeable ->
-                // Tucked (e = 0): exactly behind the close button. Out
-                // (e = 1): its slot in the stack. e past 1 flings it higher.
-                val e = state.expansions[i].value.coerceAtLeast(0f)
-                placeable.placeRelative(width - placeable.width, (fabTop + e * (restTops[i] - fabTop)).roundToInt())
+                val y = round(tops[i]).toInt()
+                placeable.placeRelative(width - placeable.width, y)
+                // Where it actually landed: placeRelative mirrors x in RTL.
+                val left = if (layoutDirection == LayoutDirection.Ltr) width - placeable.width else 0
+                state.itemBounds[i] = Rect(
+                    left.toFloat(),
+                    y.toFloat(),
+                    (left + placeable.width).toFloat(),
+                    (y + placeable.height).toFloat(),
+                )
             }
             // Last, so it's on top for touches while items are tucked behind it.
             fabPlaceable.placeRelative(width - fabSlot, fabTop)
@@ -524,6 +589,10 @@ fun GlassScope.GlassFabMenu(
  * and below (the close button included), which squish to make it. It grows
  * ahead of them giving way, so it squeezes the gaps and blobs into them for
  * a moment, then they bounce back on release.
+ *
+ * A press can sweep: slide from one item onto another and the press moves
+ * with you, and releasing clicks whichever item is under your finger then
+ * (or nothing, off the items).
  */
 @Composable
 fun GlassFabMenuScope.GlassFabMenuItem(
@@ -544,8 +613,14 @@ fun GlassFabMenuScope.GlassFabMenuItem(
     val travel = (4f * e * collapse).coerceIn(0f, 1f)
     val out = expanded && contentAlpha > 0f
 
-    val interactionSource = remember { MutableInteractionSource() }
+    val interactionSource = slot.interactionSource
     val pressed by interactionSource.collectIsPressedAsState()
+    val currentOnClick by rememberUpdatedState(onClick)
+    SideEffect {
+        slot.onClick = { currentOnClick() }
+        slot.enabled = out
+    }
+    val haptics = LocalHapticFeedback.current
     // Until the layout has placed it, it has no springs of its own: it's
     // tucked and disabled then anyway.
     val unplaced = remember { Animatable(0f) }
@@ -563,19 +638,28 @@ fun GlassFabMenuScope.GlassFabMenuItem(
     val count = state.itemCount
     val pressMerge = if (index >= 0) state.pressMerge(index + 1, count, expanded) else 0.dp
     val isTop = index == count - 1
-    val semantics = when {
-        !out -> Modifier.clearAndSetSemantics {}
-        // Lets screen reader users close the menu from its far end, as in
-        // the M3 sample.
-        isTop -> Modifier.semantics {
-            customActions = listOf(
-                CustomAccessibilityAction("Close menu") {
-                    onExpandedChange(false)
-                    true
-                },
-            )
+    // Touch goes through the sweep below instead of clickable, so give
+    // screen readers and switch access the click directly.
+    val semantics = if (!out) {
+        Modifier.clearAndSetSemantics {}
+    } else {
+        Modifier.semantics {
+            role = Role.Button
+            onClick {
+                currentOnClick()
+                true
+            }
+            // Lets screen reader users close the menu from its far end, as
+            // in the M3 sample.
+            if (isTop) {
+                customActions = listOf(
+                    CustomAccessibilityAction("Close menu") {
+                        onExpandedChange(false)
+                        true
+                    },
+                )
+            }
         }
-        else -> Modifier
     }
 
     with(glassScope) {
@@ -593,12 +677,9 @@ fun GlassFabMenuScope.GlassFabMenuItem(
                 // After .glass, so it fades the content drawn on the glass.
                 .graphicsLayer { alpha = contentAlpha }
                 .then(semantics)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = null,
-                    enabled = out,
-                    onClick = onClick,
-                ),
+                // No ripple: the shape morph, resize and blobbing are the
+                // indication, driven through the slot's interaction source.
+                .pointerInput(slot, state) { sweepPress(slot, state, haptics) },
             contentAlignment = Alignment.CenterEnd,
         ) {
             CompositionLocalProvider(
@@ -624,6 +705,78 @@ fun GlassFabMenuScope.GlassFabMenuItem(
                     text()
                 }
             }
+        }
+    }
+}
+
+/**
+ * A press that starts on [start] and can sweep across the stack. Whichever
+ * item is under the finger is pressed (through its interaction source, so it
+ * gets the same grow, squish and shove as a tap); moving onto another item
+ * cancels the old press and starts a new one, with a haptic tick. Releasing
+ * clicks the item under the finger, if any. The item the gesture started on
+ * keeps receiving its pointer events wherever the finger goes, so it tracks
+ * the whole sweep.
+ */
+private suspend fun PointerInputScope.sweepPress(
+    start: GlassFabMenuItemSlot,
+    state: GlassFabMenuState,
+    haptics: HapticFeedback,
+) {
+    val gapPx = GlassFabMenuDefaults.ItemGap.toPx()
+    awaitEachGesture {
+        val down = awaitFirstDown()
+        val startIndex = start.index
+        if (startIndex !in 0 until state.itemCount || !start.enabled) return@awaitEachGesture
+        down.consume()
+
+        var active = startIndex
+        var press = PressInteraction.Press(down.position)
+        start.interactionSource.tryEmit(press)
+
+        fun release(click: Boolean) {
+            val slot = state.slots.getOrNull(active) ?: return
+            if (click) {
+                slot.interactionSource.tryEmit(PressInteraction.Release(press))
+                if (slot.enabled) slot.onClick()
+            } else {
+                slot.interactionSource.tryEmit(PressInteraction.Cancel(press))
+            }
+        }
+
+        try {
+            while (true) {
+                val event = awaitPointerEvent()
+                val change = event.changes.firstOrNull { it.id == down.id }
+                if (change == null) {
+                    release(click = false)
+                    break
+                }
+                if (!change.pressed) {
+                    if (active >= 0) release(click = true)
+                    break
+                }
+                change.consume()
+
+                // This node's local position, moved into the menu's space by
+                // where the starting item currently sits.
+                val position = state.itemBounds[startIndex].topLeft + change.position
+                val hit = state.itemAt(position, active, gapPx)
+                if (hit != active) {
+                    if (active >= 0) release(click = false)
+                    active = hit
+                    val slot = state.slots.getOrNull(hit)
+                    if (slot != null) {
+                        press = PressInteraction.Press(position - state.itemBounds[hit].topLeft)
+                        slot.interactionSource.tryEmit(press)
+                        haptics.performHapticFeedback(HapticFeedbackType.VirtualKey)
+                    }
+                }
+            }
+        } catch (e: Throwable) {
+            // E.g. the pointer input was reset mid-sweep: don't leave an item pressed.
+            if (active >= 0) release(click = false)
+            throw e
         }
     }
 }
@@ -686,12 +839,17 @@ private fun GlassScope.GlassToggleFab(
                 // Its bottom and trailing edges stay put.
                 val delta = heightDelta()
                 val w = size + press.value.coerceAtLeast(0f) * GlassFabMenuDefaults.ItemPressGrowth.toPx()
+                // Rounds edges, not sizes, so the fixed bottom and trailing
+                // edges never wobble a pixel as the other two move.
+                val top = round(-delta).toInt()
+                val bottom = round(size).toInt()
+                val left = round(slot - w).toInt()
                 val placeable = measurable.measure(
-                    Constraints.fixed(w.roundToInt(), (size + delta).roundToInt().coerceAtLeast(0)),
+                    Constraints.fixed(slot - left, (bottom - top).coerceAtLeast(0)),
                 )
                 layout(slot, slot) {
                     // Anchored top-end.
-                    placeable.placeRelative(x = (slot - w).roundToInt(), y = (-delta).roundToInt())
+                    placeable.placeRelative(x = left, y = top)
                 }
             }
             .glass(

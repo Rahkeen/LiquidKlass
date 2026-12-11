@@ -1,7 +1,6 @@
 package dev.supergooey.liquidklass.scenes
 
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -17,12 +16,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.PlaylistAdd
-import androidx.compose.material.icons.filled.Album
-import androidx.compose.material.icons.filled.CreateNewFolder
+import androidx.compose.material.icons.automirrored.filled.StickyNote2
+import androidx.compose.material.icons.filled.AutoAwesomeMosaic
 import androidx.compose.material.icons.filled.LibraryAdd
-import androidx.compose.material.icons.filled.Radio
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Link
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material3.BottomSheetScaffold
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -44,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import dev.supergooey.liquidklass.components.GlassFabMenu
@@ -60,13 +60,21 @@ private enum class ColorSet(val label: String) { Primary("Primary"), Secondary("
 private data class MenuEntry(val label: String, val icon: ImageVector)
 
 private val MenuEntries = listOf(
-    MenuEntry("Playlist", Icons.AutoMirrored.Filled.PlaylistAdd),
+    // A photo-board app's "create" actions, most common nearest the FAB.
+    MenuEntry("Pin", Icons.Filled.PushPin),
+    MenuEntry("Collage", Icons.Filled.AutoAwesomeMosaic),
     MenuEntry("Collection", Icons.Filled.LibraryAdd),
-    MenuEntry("Station", Icons.Filled.Radio),
-    MenuEntry("Share", Icons.Filled.Share),
-    MenuEntry("Album", Icons.Filled.Album),
-    MenuEntry("Folder", Icons.Filled.CreateNewFolder),
+    // Only shown with a bigger item count from the tweaks sheet.
+    MenuEntry("Photo", Icons.Filled.PhotoCamera),
+    MenuEntry("Link", Icons.Filled.Link),
+    MenuEntry("Note", Icons.AutoMirrored.Filled.StickyNote2),
 )
+
+/** The tweaks sheet is hidden for now; flip this to bring it back. */
+private const val ShowTweaks = false
+
+/** The green from the seed swatches. */
+private val SeedGreen = Color(0xFF4CAF50)
 
 /** M3's FAB menu margin from the screen edges on compact windows. */
 private val ScreenMargin = 16.dp
@@ -80,18 +88,36 @@ private val ScreenMargin = 16.dp
 @Composable
 fun FabMenuScene() {
     var expanded by remember { mutableStateOf(false) }
-    var seed by remember { mutableStateOf<Color?>(null) }
-    val systemDark = isSystemInDarkTheme()
-    var dark by remember { mutableStateOf(systemDark) }
+    var seed by remember { mutableStateOf<Color?>(SeedGreen) }
+    var dark by remember { mutableStateOf(false) }
     var colorSet by remember { mutableStateOf(ColorSet.Primary) }
     var fabSize by remember { mutableStateOf(GlassFabSize.Large) }
-    var itemCount by remember { mutableIntStateOf(4) }
+    var itemCount by remember { mutableIntStateOf(3) }
     var rtl by remember { mutableStateOf(false) }
     var travelMerge by remember { mutableFloatStateOf(GlassFabMenuDefaults.TravelMergeRadius.value) }
     var stagger by remember { mutableFloatStateOf(GlassFabMenuDefaults.StaggerDelayMillis.toFloat()) }
 
     val navBarHeight = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    // Room for the sheet's peeking drag handle, when it's there.
+    val sheetPeek = if (ShowTweaks) DragHandleHeight else 0.dp
+    val content: @Composable () -> Unit = {
+        FabMenuContent(
+            expanded = expanded,
+            onExpandedChange = { expanded = it },
+            colorSet = colorSet,
+            fabSize = fabSize,
+            itemCount = itemCount,
+            rtl = rtl,
+            travelMerge = travelMerge,
+            stagger = stagger,
+            bottomPadding = ScreenMargin + sheetPeek + navBarHeight,
+        )
+    }
     LiquidKlassTheme(darkTheme = dark, seedColor = seed) {
+        if (!ShowTweaks) {
+            content()
+            return@LiquidKlassTheme
+        }
         BottomSheetScaffold(
             sheetPeekHeight = DragHandleHeight + navBarHeight,
             sheetContent = {
@@ -116,40 +142,51 @@ fun FabMenuScene() {
                 )
             },
         ) {
-            val colors: GlassFabMenuColors = when (colorSet) {
-                ColorSet.Primary -> GlassFabMenuDefaults.primaryColors()
-                ColorSet.Secondary -> GlassFabMenuDefaults.secondaryColors()
-                ColorSet.Tertiary -> GlassFabMenuDefaults.tertiaryColors()
-            }
-            CompositionLocalProvider(LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
-                GlassScope(modifier = Modifier.fillMaxSize()) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        ImageGrid()
+            content()
+        }
+    }
+}
 
-                        GlassFabMenu(
-                            expanded = expanded,
-                            onExpandedChange = { expanded = it },
-                            colors = colors,
-                            fabSize = fabSize,
-                            travelMergeRadius = travelMerge.dp,
-                            staggerDelayMillis = stagger.roundToInt().toLong(),
-                            modifier = Modifier
-                                .align(Alignment.BottomEnd)
-                                // Above the sheet's peeking drag handle.
-                                .padding(
-                                    end = ScreenMargin,
-                                    bottom = ScreenMargin + DragHandleHeight + navBarHeight,
-                                ),
-                        ) {
-                            MenuEntries.take(itemCount).forEach { entry ->
-                                GlassFabMenuItem(
-                                    // Only the FAB opens and closes the menu for now.
-                                    onClick = {},
-                                    icon = { Icon(entry.icon, contentDescription = null) },
-                                    text = { Text(entry.label) },
-                                )
-                            }
-                        }
+@Composable
+private fun FabMenuContent(
+    expanded: Boolean,
+    onExpandedChange: (Boolean) -> Unit,
+    colorSet: ColorSet,
+    fabSize: GlassFabSize,
+    itemCount: Int,
+    rtl: Boolean,
+    travelMerge: Float,
+    stagger: Float,
+    bottomPadding: Dp,
+) {
+    val colors: GlassFabMenuColors = when (colorSet) {
+        ColorSet.Primary -> GlassFabMenuDefaults.primaryColors()
+        ColorSet.Secondary -> GlassFabMenuDefaults.secondaryColors()
+        ColorSet.Tertiary -> GlassFabMenuDefaults.tertiaryColors()
+    }
+    CompositionLocalProvider(LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr) {
+        GlassScope(modifier = Modifier.fillMaxSize()) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                ImageGrid()
+
+                GlassFabMenu(
+                    expanded = expanded,
+                    onExpandedChange = onExpandedChange,
+                    colors = colors,
+                    fabSize = fabSize,
+                    travelMergeRadius = travelMerge.dp,
+                    staggerDelayMillis = stagger.roundToInt().toLong(),
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(end = ScreenMargin, bottom = bottomPadding),
+                ) {
+                    MenuEntries.take(itemCount).forEach { entry ->
+                        GlassFabMenuItem(
+                            // Only the FAB opens and closes the menu for now.
+                            onClick = {},
+                            icon = { Icon(entry.icon, contentDescription = null) },
+                            text = { Text(entry.label) },
+                        )
                     }
                 }
             }
